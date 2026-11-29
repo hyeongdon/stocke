@@ -41,6 +41,14 @@ const SIGNAL_MARKERS = {
   WR_BUY: { text: 'W', color: '#e5e7eb' },
 };
 
+function signalMarkerColor(type) {
+  if (type === 'WR_BUY' && document.documentElement.classList.contains('mode-real')) {
+    return '#000000';
+  }
+  const meta = SIGNAL_MARKERS[type];
+  return meta ? meta.color : '#e5e7eb';
+}
+
 const PANELS_KEY = 'chartOrderbookPanels';
 const MAX_PANELS = 4;
 const LAYOUTS = [1, 2, 4];
@@ -1042,7 +1050,7 @@ class Panel {
         const key = `${s.type}|${time}`;
         if (time == null || seen.has(key)) return;
         seen.add(key);
-        markers.push({ time, position: 'belowBar', shape: 'arrowUp', color: meta.color, text: meta.text });
+        markers.push({ time, position: 'belowBar', shape: 'arrowUp', color: signalMarkerColor(s.type), text: meta.text });
       });
       markers.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
     }

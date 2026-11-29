@@ -50,7 +50,7 @@
   </div>
 
   <div class="analysis-view" id="analysis-view-chart">
-    <iframe class="analysis-embed-frame" title="차트" data-src="/static/chart_orderbook.html?embed=1&v=22"></iframe>
+    <iframe class="analysis-embed-frame" title="차트" data-src="/static/chart_orderbook.html?embed=1&v=23"></iframe>
   </div>
   <div class="analysis-view" id="analysis-view-theme" hidden>
     <iframe class="analysis-embed-frame" title="테마" data-src="/static/theme_map.html?embed=1"></iframe>
@@ -114,6 +114,15 @@
         <label>PER ≤<input type="number" id="fltMaxPer" placeholder="예: 15" step="0.1" min="0"></label>
         <label>PBR ≤<input type="number" id="fltMaxPbr" placeholder="예: 2" step="0.1" min="0"></label>
         <label>ROE ≥<input type="number" id="fltMinRoe" placeholder="예: 10" step="0.1"></label>
+        <label title="재무 요약 옆에 표시되는 간이 재무등급(A~E) 기준. 목록에 불러온 종목 안에서 거름">재무등급
+          <select id="fltFinGrade">
+            <option value="">전체</option>
+            <option value="A">A만</option>
+            <option value="B">B 이상</option>
+            <option value="C">C 이상</option>
+            <option value="D">D 이상</option>
+          </select>
+        </label>
         <label class="analysis-check" title="키움 조건식(주봉RSI) 결과 종목만 (해제 시 마지막 조회 결과를 '주RSI' 배지로 표시)"><input type="checkbox" id="fltWeeklyRsiOnly">주봉RSI</label>
         <label class="analysis-check" title="키움 조건식(일봉RSI) 결과 종목만 (해제 시 마지막 조회 결과를 '일RSI' 배지로 표시)"><input type="checkbox" id="fltDailyRsiOnly">일봉RSI</label>
         <label class="analysis-check" title="키움 조건식(주봉윌리암) 결과 종목만 (해제 시 마지막 조회 결과를 '주WR' 배지로 표시)"><input type="checkbox" id="fltWeeklyWilliamsOnly">주봉윌리암</label>
@@ -187,7 +196,7 @@
 
   <div class="toast" id="toast"></div>
   <script src="/static/investor-history.js?v=8"></script>
-  <script src="/static/analysis.js?v=48"></script>
+  <script src="/static/analysis.js?v=50"></script>
   <script src="/static/telegram-price-alert.js?v=2"></script>
   <script>
     (function () {

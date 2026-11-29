@@ -136,6 +136,8 @@ function Start-StockeServer([int]$Port, [string]$BindHost) {
 
     $screenerLimit = Get-EnvServerSetting -Name 'SCREENER_CANDIDATE_LIMIT' -Default '20'
     $env:SCREENER_CANDIDATE_LIMIT = $screenerLimit
+    # stdout 은 리다이렉트하지 않아 실행 창이 닫히면 죽은 핸들 — 콘솔 로그 끄고 접근 로그는 logs\access.log
+    $env:LOG_CONSOLE = 'false'
 
     $logLevel = (Get-EnvServerSetting -Name 'LOG_LEVEL' -Default 'INFO').ToLower()
     $args = @('-m', 'uvicorn', 'core.main:app', '--host', $BindHost, '--port', "$Port", '--log-level', $logLevel)
@@ -146,6 +148,7 @@ function Start-StockeServer([int]$Port, [string]$BindHost) {
         Write-Host "외부(LAN): http://<이PC_LAN_IP>:$Port/dashboard" -ForegroundColor Yellow
     }
     Write-Host "로그: $LogFile"
+    Write-Host "접근 로그: $(Join-Path $Root 'logs\access.log')"
 
     $proc = Start-Process -FilePath $Python `
         -ArgumentList $args `

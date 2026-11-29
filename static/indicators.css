@@ -37,7 +37,7 @@ body.mode-real {
   border-radius: 9px;
   background: var(--bg-elevated);
 }
-.ind-grain-btn, .ind-range-btn {
+.ind-grain-btn, .ind-range-btn, .ind-map-btn {
   appearance: none;
   border: 0;
   background: transparent;
@@ -51,11 +51,11 @@ body.mode-real {
   cursor: pointer;
   transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
 }
-.ind-grain-btn:hover, .ind-range-btn:hover {
+.ind-grain-btn:hover, .ind-range-btn:hover, .ind-map-btn:hover {
   color: var(--text);
   background: var(--card-hover);
 }
-.ind-grain-btn.active, .ind-range-btn.active {
+.ind-grain-btn.active, .ind-range-btn.active, .ind-map-btn.active {
   background: var(--accent);
   color: #fff;
   box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 25%, transparent);
@@ -202,6 +202,80 @@ body.mode-real {
   .ind-fund-tiles { grid-template-columns: 1fr; }
   .ind-fund-tile .val { margin-top: 6px; }
   .ind-fund-tile .chg { margin-top: 5px; }
+}
+/* HS → 업종 매핑 입력 */
+.ind-map-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+.ind-map-progress {
+  flex: 1 1 280px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.ind-map-progress .ind-map-sub { margin-left: 6px; color: var(--muted); font-weight: 500; }
+.ind-map-bar {
+  display: block;
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.ind-map-bar > i { display: block; height: 100%; background: var(--accent); transition: width .2s ease; }
+.ind-map-input {
+  appearance: none;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.ind-map-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.ind-map-input.invalid { border-color: var(--down); }
+.ind-map-input.saved { border-color: color-mix(in srgb, var(--up) 55%, var(--border)); }
+.ind-map-search { width: 230px; }
+.ind-map-wrap { max-height: 640px; }
+.ind-map-tbl { min-width: 880px; }
+.ind-map-tbl tr { cursor: default; }
+.ind-map-tbl td { vertical-align: middle; }
+.ind-map-tbl .ind-map-name { max-width: 320px; }
+.ind-map-tbl .ind-map-name .ind-name { font-weight: 500; font-size: 12px; }
+.ind-map-tbl .ind-map-ind { min-width: 200px; }
+.ind-map-tbl .ind-map-note { min-width: 130px; }
+.ind-map-tbl .ind-map-act { white-space: nowrap; }
+.ind-map-status { margin-left: 6px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.ind-map-status.ok { color: var(--up); }
+.ind-map-status.err { color: var(--down); }
+.ind-map-fill {
+  appearance: none;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ind-map-fill:hover { background: var(--card-hover); color: var(--text); }
+@media (max-width: 760px) {
+  .ind-map-search { width: 100%; }
 }
 .card-head {
   display: flex;

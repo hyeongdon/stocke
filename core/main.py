@@ -136,18 +136,23 @@ config = Config()
 import sys
 
 cap_oversized_log(config.LOG_FILE, config.LOG_MAX_BYTES)
+_log_handlers: List[logging.Handler] = [
+    RotatingFileHandler(
+        config.LOG_FILE,
+        maxBytes=max(1, config.LOG_MAX_BYTES),
+        backupCount=max(1, config.LOG_BACKUP_COUNT),
+        encoding='utf-8',
+    ),
+]
+if config.LOG_CONSOLE:
+    _log_handlers.append(logging.StreamHandler(sys.stdout))
+else:
+    # print() 등 직접 stdout 쓰기도 죽은 핸들에서 OSError 를 내므로 버린다
+    sys.stdout = open(os.devnull, 'w', encoding='utf-8')
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL),
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        RotatingFileHandler(
-            config.LOG_FILE,
-            maxBytes=max(1, config.LOG_MAX_BYTES),
-            backupCount=max(1, config.LOG_BACKUP_COUNT),
-            encoding='utf-8',
-        ),
-        logging.StreamHandler(sys.stdout)
-    ]
+    handlers=_log_handlers,
 )
 
 # 콘솔 출력 인코딩 설정
@@ -155,6 +160,34 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
+
+
+class _SkipHealthCheckAccess(logging.Filter):
+    """트레이·server.ps1 의 5초 주기 /docs 헬스체크는 접근 로그에서 뺀다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        return not (isinstance(args, tuple) and len(args) >= 3 and args[2] == "/docs")
+
+
+if not config.LOG_CONSOLE:
+    from uvicorn.logging import AccessFormatter
+
+    cap_oversized_log(config.ACCESS_LOG_FILE, 10 * 1024 * 1024)
+    _access_handler = RotatingFileHandler(
+        config.ACCESS_LOG_FILE,
+        maxBytes=10 * 1024 * 1024,
+        backupCount=3,
+        encoding='utf-8',
+    )
+    _access_handler.setFormatter(AccessFormatter(
+        '%(asctime)s - %(client_addr)s - "%(request_line)s" %(status_code)s',
+        use_colors=False,
+    ))
+    _access_handler.addFilter(_SkipHealthCheckAccess())
+    _uvicorn_access = logging.getLogger("uvicorn.access")
+    _uvicorn_access.handlers = [_access_handler]
+    _uvicorn_access.propagate = False
 
 logger = logging.getLogger(__name__)
 
@@ -3001,6 +3034,22 @@ def _indicator_chart_payload(
     cp = chart_params(interval, _rwm_chart_settings())
     annotate_indicators(rows, cp, ma_periods=ma_periods)
     start = max(0, len(rows) - display_bars)
+    # 표시 구간 앞쪽의 워밍업 봉(MA(최장)·%R·RSI 중 하나라도 비는 봉)은 잘라서 완성된 첫 봉부터 표시한다.
+    # 완성 봉이 하나도 없으면(DB 이력이 워밍업보다 짧음) 자르지 않고 기존 경고를 유지한다.
+    ma_max = max(ma_periods)
+    first_full = next(
+        (
+            i for i in range(start, len(rows))
+            if rows[i].get(f"ma{ma_max}") is not None
+            and rows[i].get("wr") is not None
+            and rows[i].get("rsi") is not None
+        ),
+        None,
+    )
+    warmup_trimmed = 0
+    if first_full is not None and first_full > start:
+        warmup_trimmed = first_full - start
+        start = first_full
     shown = rows[start:]
     last = shown[-1] if shown else {}
     return {
@@ -3008,6 +3057,7 @@ def _indicator_chart_payload(
         "interval": interval,
         "bars": shown,
         "display_bars": len(shown),
+        "warmup_trimmed_bars": warmup_trimmed,
         "ma_latest": {f"ma{n}": last.get(f"ma{n}") for n in ma_periods},
         "signals": detect_signals(rows, cp, start=start),
         "indicator_latest": {"rsi": last.get("rsi"), "wr": last.get("wr")},
@@ -3706,6 +3756,72 @@ async def indicators_trade_monthly(
     except Exception as e:
         logger.error(f"indicators trade monthly 오류: {e}")
         raise HTTPException(status_code=500, detail="수출입 월간 조회 실패")
+
+
+class HsIndustryMapRequest(BaseModel):
+    hs_code: str = Field(min_length=4, max_length=16)
+    industry_code: Optional[str] = Field(default=None, max_length=10)
+    note: Optional[str] = Field(default=None, max_length=200)
+
+
+class HsIndustryMapBulkRequest(BaseModel):
+    hs_codes: List[str] = Field(min_length=1, max_length=500)
+    industry_code: str = Field(min_length=1, max_length=10)
+    overwrite: bool = False
+
+
+@app.get("/indicators/trade/hs-industry-map")
+def indicators_hs_industry_map(grain: str = "hs10", db: Session = Depends(get_db)):
+    """HS→업종 수동 매핑 입력 화면용 목록 (grain=hs|hs6|hs10, 최근 12개월 수출액 순)."""
+    from utils.hs_industry_map_store import list_entries
+
+    try:
+        return {"success": True, **list_entries(db, grain=grain)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"hs-industry-map 조회 오류: {e}")
+        raise HTTPException(status_code=500, detail="HS 업종 매핑 조회 실패")
+
+
+@app.put("/indicators/trade/hs-industry-map")
+def indicators_hs_industry_map_save(body: HsIndustryMapRequest, db: Session = Depends(get_db)):
+    """HS 코드 1건의 업종·비고 저장. 업종·비고가 모두 비면 매핑을 삭제한다."""
+    from utils.hs_industry_map_store import upsert_entry
+
+    try:
+        return {
+            "success": True,
+            **upsert_entry(db, body.hs_code, body.industry_code, body.note),
+        }
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"hs-industry-map 저장 오류: {e}")
+        raise HTTPException(status_code=500, detail="HS 업종 매핑 저장 실패")
+
+
+@app.post("/indicators/trade/hs-industry-map/bulk")
+def indicators_hs_industry_map_bulk(body: HsIndustryMapBulkRequest, db: Session = Depends(get_db)):
+    """여러 HS 코드에 같은 업종 일괄 적용 (기본: 이미 입력된 코드는 건너뜀)."""
+    from utils.hs_industry_map_store import bulk_set_industry
+
+    try:
+        return {
+            "success": True,
+            **bulk_set_industry(
+                db, body.hs_codes, body.industry_code, overwrite=body.overwrite
+            ),
+        }
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"hs-industry-map 일괄 저장 오류: {e}")
+        raise HTTPException(status_code=500, detail="HS 업종 매핑 일괄 저장 실패")
 
 
 @app.get("/indicators/market-funds")

@@ -29,6 +29,7 @@ LOCK_RETRIES = 3
 LOCK_RETRY_DELAY_SEC = 10.0
 
 LIVE_LOG_NAMES = {
+    "access.log",
     "app.log",
     "cron.log",
     "log_cleanup_batch.log",

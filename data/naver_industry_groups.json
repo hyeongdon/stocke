@@ -1,0 +1,397 @@
+[
+ {
+  "no": 25,
+  "name": "기타",
+  "totalCount": 1553
+ },
+ {
+  "no": 261,
+  "name": "제약",
+  "totalCount": 174
+ },
+ {
+  "no": 262,
+  "name": "생명과학도구및서비스",
+  "totalCount": 42
+ },
+ {
+  "no": 263,
+  "name": "게임엔터테인먼트",
+  "totalCount": 34
+ },
+ {
+  "no": 264,
+  "name": "백화점과일반상점",
+  "totalCount": 14
+ },
+ {
+  "no": 265,
+  "name": "판매업체",
+  "totalCount": 13
+ },
+ {
+  "no": 266,
+  "name": "화장품",
+  "totalCount": 64
+ },
+ {
+  "no": 267,
+  "name": "IT서비스",
+  "totalCount": 119
+ },
+ {
+  "no": 268,
+  "name": "식품",
+  "totalCount": 90
+ },
+ {
+  "no": 269,
+  "name": "디스플레이장비및부품",
+  "totalCount": 72
+ },
+ {
+  "no": 270,
+  "name": "자동차부품",
+  "totalCount": 152
+ },
+ {
+  "no": 271,
+  "name": "레저용장비와제품",
+  "totalCount": 13
+ },
+ {
+  "no": 272,
+  "name": "화학",
+  "totalCount": 122
+ },
+ {
+  "no": 273,
+  "name": "자동차",
+  "totalCount": 12
+ },
+ {
+  "no": 274,
+  "name": "섬유,의류,신발,호화품",
+  "totalCount": 82
+ },
+ {
+  "no": 275,
+  "name": "담배",
+  "totalCount": 1
+ },
+ {
+  "no": 276,
+  "name": "복합기업",
+  "totalCount": 24
+ },
+ {
+  "no": 277,
+  "name": "창업투자",
+  "totalCount": 87
+ },
+ {
+  "no": 278,
+  "name": "반도체와반도체장비",
+  "totalCount": 175
+ },
+ {
+  "no": 279,
+  "name": "건설",
+  "totalCount": 76
+ },
+ {
+  "no": 280,
+  "name": "부동산",
+  "totalCount": 29
+ },
+ {
+  "no": 281,
+  "name": "건강관리장비와용품",
+  "totalCount": 105
+ },
+ {
+  "no": 282,
+  "name": "전자장비와기기",
+  "totalCount": 105
+ },
+ {
+  "no": 283,
+  "name": "전기제품",
+  "totalCount": 68
+ },
+ {
+  "no": 284,
+  "name": "우주항공과국방",
+  "totalCount": 37
+ },
+ {
+  "no": 285,
+  "name": "방송과엔터테인먼트",
+  "totalCount": 58
+ },
+ {
+  "no": 286,
+  "name": "생물공학",
+  "totalCount": 60
+ },
+ {
+  "no": 287,
+  "name": "소프트웨어",
+  "totalCount": 76
+ },
+ {
+  "no": 288,
+  "name": "건강관리기술",
+  "totalCount": 13
+ },
+ {
+  "no": 289,
+  "name": "건축자재",
+  "totalCount": 51
+ },
+ {
+  "no": 290,
+  "name": "교육서비스",
+  "totalCount": 24
+ },
+ {
+  "no": 291,
+  "name": "조선",
+  "totalCount": 31
+ },
+ {
+  "no": 292,
+  "name": "핸드셋",
+  "totalCount": 57
+ },
+ {
+  "no": 293,
+  "name": "컴퓨터와주변기기",
+  "totalCount": 21
+ },
+ {
+  "no": 294,
+  "name": "통신장비",
+  "totalCount": 55
+ },
+ {
+  "no": 295,
+  "name": "에너지장비및서비스",
+  "totalCount": 35
+ },
+ {
+  "no": 296,
+  "name": "운송인프라",
+  "totalCount": 8
+ },
+ {
+  "no": 297,
+  "name": "가정용품",
+  "totalCount": 12
+ },
+ {
+  "no": 298,
+  "name": "가정용기기와용품",
+  "totalCount": 20
+ },
+ {
+  "no": 299,
+  "name": "기계",
+  "totalCount": 107
+ },
+ {
+  "no": 300,
+  "name": "양방향미디어와서비스",
+  "totalCount": 16
+ },
+ {
+  "no": 301,
+  "name": "은행",
+  "totalCount": 11
+ },
+ {
+  "no": 302,
+  "name": "식품과기본식료품소매",
+  "totalCount": 7
+ },
+ {
+  "no": 303,
+  "name": "가구",
+  "totalCount": 11
+ },
+ {
+  "no": 304,
+  "name": "철강",
+  "totalCount": 56
+ },
+ {
+  "no": 305,
+  "name": "항공사",
+  "totalCount": 9
+ },
+ {
+  "no": 306,
+  "name": "전기장비",
+  "totalCount": 35
+ },
+ {
+  "no": 307,
+  "name": "전자제품",
+  "totalCount": 15
+ },
+ {
+  "no": 308,
+  "name": "인터넷과카탈로그소매",
+  "totalCount": 6
+ },
+ {
+  "no": 309,
+  "name": "음료",
+  "totalCount": 16
+ },
+ {
+  "no": 310,
+  "name": "광고",
+  "totalCount": 19
+ },
+ {
+  "no": 311,
+  "name": "포장재",
+  "totalCount": 27
+ },
+ {
+  "no": 312,
+  "name": "가스유틸리티",
+  "totalCount": 12
+ },
+ {
+  "no": 313,
+  "name": "석유와가스",
+  "totalCount": 19
+ },
+ {
+  "no": 314,
+  "name": "출판",
+  "totalCount": 7
+ },
+ {
+  "no": 315,
+  "name": "손해보험",
+  "totalCount": 12
+ },
+ {
+  "no": 316,
+  "name": "건강관리업체및서비스",
+  "totalCount": 31
+ },
+ {
+  "no": 317,
+  "name": "호텔,레스토랑,레저",
+  "totalCount": 20
+ },
+ {
+  "no": 318,
+  "name": "종이와목재",
+  "totalCount": 14
+ },
+ {
+  "no": 319,
+  "name": "기타금융",
+  "totalCount": 6
+ },
+ {
+  "no": 320,
+  "name": "건축제품",
+  "totalCount": 11
+ },
+ {
+  "no": 321,
+  "name": "증권",
+  "totalCount": 39
+ },
+ {
+  "no": 322,
+  "name": "비철금속",
+  "totalCount": 40
+ },
+ {
+  "no": 323,
+  "name": "해운사",
+  "totalCount": 11
+ },
+ {
+  "no": 324,
+  "name": "상업서비스와공급품",
+  "totalCount": 31
+ },
+ {
+  "no": 325,
+  "name": "전기유틸리티",
+  "totalCount": 5
+ },
+ {
+  "no": 326,
+  "name": "항공화물운송과물류",
+  "totalCount": 13
+ },
+ {
+  "no": 327,
+  "name": "디스플레이패널",
+  "totalCount": 6
+ },
+ {
+  "no": 328,
+  "name": "전문소매",
+  "totalCount": 5
+ },
+ {
+  "no": 329,
+  "name": "도로와철도운송",
+  "totalCount": 8
+ },
+ {
+  "no": 330,
+  "name": "생명보험",
+  "totalCount": 3
+ },
+ {
+  "no": 331,
+  "name": "복합유틸리티",
+  "totalCount": 1
+ },
+ {
+  "no": 332,
+  "name": "문구류",
+  "totalCount": 1
+ },
+ {
+  "no": 333,
+  "name": "무선통신서비스",
+  "totalCount": 4
+ },
+ {
+  "no": 334,
+  "name": "무역회사와판매업체",
+  "totalCount": 8
+ },
+ {
+  "no": 336,
+  "name": "다각화된통신서비스",
+  "totalCount": 3
+ },
+ {
+  "no": 337,
+  "name": "카드",
+  "totalCount": 1
+ },
+ {
+  "no": 338,
+  "name": "사무용전자제품",
+  "totalCount": 1
+ },
+ {
+  "no": 339,
+  "name": "다각화된소비자서비스",
+  "totalCount": 1
+ }
+]

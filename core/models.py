@@ -1183,6 +1183,25 @@ class TradeIndustryMonthly(Base):
     )
 
 
+class HsIndustryMap(Base):
+    """HS 코드(4/6/10단위) ↔ 네이버 업종 수동 매핑 (지표 탭 입력 화면).
+
+    HS 코드당 대표 업종 1개. 업종 없이 비고만 남기는 행도 허용한다.
+    """
+    __tablename__ = "hs_industry_map"
+
+    id = Column(Integer, primary_key=True, index=True)
+    hs_code = Column(String(12), nullable=False, index=True)
+    industry_code = Column(String(10), nullable=True, index=True)  # 네이버 업종 no (예: 278)
+    industry_name = Column(String(60), nullable=True)
+    note = Column(String(200), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("hs_code", name="uq_hs_industry_map_hs"),
+    )
+
+
 class ChartDrawing(Base):
     __tablename__ = "chart_drawings"
 

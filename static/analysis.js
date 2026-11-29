@@ -659,6 +659,7 @@ function hasActiveFilters() {
     || $('fltMaxPer').value.trim()
     || $('fltMaxPbr').value.trim()
     || $('fltMinRoe').value.trim()
+    || $('fltFinGrade').value
     || minCap !== DEFAULT_MIN_CAP
     || $('fltWeeklyRsiOnly').checked
     || $('fltDailyRsiOnly').checked
@@ -688,6 +689,7 @@ function updateFilterSummary() {
   if (maxPer) parts.push(`PER≤${maxPer}`);
   if (maxPbr) parts.push(`PBR≤${maxPbr}`);
   if (minRoe) parts.push(`ROE≥${minRoe}`);
+  if ($('fltFinGrade').value) parts.push(`재무${$('fltFinGrade').selectedOptions[0]?.textContent || ''}`);
   if ($('fltWeeklyRsiOnly').checked) parts.push('주RSI');
   if ($('fltDailyRsiOnly').checked) parts.push('일RSI');
   if ($('fltWeeklyWilliamsOnly').checked) parts.push('주WR');
@@ -768,7 +770,9 @@ function buildQuery() {
   const market = $('fltMarket').value;
   if (market) p.set('market', market);
   const favoritesOnly = $('fltFavoritesOnly').checked;
-  p.set('limit', favoritesOnly ? '2000' : ($('fltLimit').value || DEFAULT_LIMIT));
+  // 재무등급은 클라이언트에서 거르므로, 등급 필터가 켜지면 서버 결과를 전부(최대 2000) 받아야 정확하다
+  const finGradeOn = Boolean($('fltFinGrade').value);
+  p.set('limit', favoritesOnly || finGradeOn ? '2000' : ($('fltLimit').value || DEFAULT_LIMIT));
   p.set('sort_by', state.sortBy);
   p.set('sort_desc', state.sortDesc ? 'true' : 'false');
   const maxPer = $('fltMaxPer').value.trim();
@@ -913,9 +917,13 @@ function renderTable(items) {
   const favoriteScope = $('fltFavoritesOnly').checked
     ? new Set(favoriteCodesInScope())
     : null;
-  const visibleItems = favoriteScope
-    ? items.filter((row) => favoriteScope.has(normalizeStockCode(row.stock_code)))
+  const finGrade = $('fltFinGrade') ? $('fltFinGrade').value : '';
+  const gradeScoped = finGrade
+    ? items.filter((row) => passesFinGrade(row, finGrade))
     : items;
+  const visibleItems = favoriteScope
+    ? gradeScoped.filter((row) => favoriteScope.has(normalizeStockCode(row.stock_code)))
+    : gradeScoped;
   const orderedItems = visibleItems.slice().sort((a, b) => {
     const aFavorite = state.favorites.has(normalizeStockCode(a.stock_code));
     const bFavorite = state.favorites.has(normalizeStockCode(b.stock_code));
@@ -1571,6 +1579,16 @@ function financeScore(row) {
   else if (score >= 35) grade = 'D';
   else grade = 'E';
   return { score, grade };
+}
+
+const FIN_GRADE_RANK = { A: 5, B: 4, C: 3, D: 2, E: 1 };
+
+/** 재무등급 필터 — minGrade 이상인 종목만 통과 (산출 불가 종목은 등급 필터가 켜지면 제외). */
+function passesFinGrade(row, minGrade) {
+  if (!minGrade) return true;
+  const scored = financeScore(row);
+  if (!scored) return false;
+  return (FIN_GRADE_RANK[scored.grade] || 0) >= (FIN_GRADE_RANK[minGrade] || 0);
 }
 
 function financeStripHtml(row) {
@@ -2593,6 +2611,7 @@ function resetFilters() {
   $('fltMaxPer').value = '';
   $('fltMaxPbr').value = '';
   $('fltMinRoe').value = '';
+  $('fltFinGrade').value = '';
   $('fltWeeklyRsiOnly').checked = false;
   $('fltDailyRsiOnly').checked = false;
   $('fltWeeklyWilliamsOnly').checked = false;
@@ -2709,6 +2728,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('fltSortBy').onchange = () => {
     state.sortBy = $('fltSortBy').value;
     updateFilterSummary();
+  };
+  // 재무등급은 클라이언트 계산이라 재조회 없이 현재 목록만 다시 거른다
+  $('fltFinGrade').onchange = () => {
+    applyFilterPanel();
+    if (state.lastItems) renderTable(state.lastItems);
   };
   const codeSearch = $('codeSearch');
   // 포커스 시 기존 코드 전체 선택 → 바로 타이핑하면 덮어씀

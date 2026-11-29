@@ -61,6 +61,9 @@ class Config:
     # 현재 파일 + 백업 N개. 기본 50MB × 3 ≈ 최대 200MB
     LOG_MAX_BYTES = _env_int("LOG_MAX_BYTES", 50 * 1024 * 1024)
     LOG_BACKUP_COUNT = _env_int("LOG_BACKUP_COUNT", 3)
+    # 숨김 창 기동(server.ps1)은 stdout 이 닫힌 콘솔에 묶여 flush 마다 OSError → false 로 끈다
+    LOG_CONSOLE = _env_bool("LOG_CONSOLE", True)
+    ACCESS_LOG_FILE = _env("ACCESS_LOG_FILE", str(PROJECT_ROOT / "logs" / "access.log"))
 
     # 데이터베이스 설정
     DATABASE_URL = _env("DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'stock_pipeline.db'}")

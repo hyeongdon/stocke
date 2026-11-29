@@ -19,7 +19,7 @@
     }
   </script>
   <link rel="stylesheet" href="/static/dashboard.css?v=149">
-  <link rel="stylesheet" href="/static/indicators.css?v=6">
+  <link rel="stylesheet" href="/static/indicators.css?v=7">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -110,9 +110,38 @@
         </div>
       </div>
     </section>
+
+    <section class="card compact-card ind-section" id="hsMapSection">
+      <div class="card-head ind-section-head">
+        <div class="ind-section-copy">
+          <div class="ind-kicker">HS &rarr; INDUSTRY</div>
+          <h3>HS코드 &rarr; 업종 매핑 입력</h3>
+          <div class="hint">HS 코드별 대표 업종(네이버 업종)을 직접 지정합니다. 최근 12개월 수출액 큰 순 · 입력 즉시 저장 · 단위 <b>USD</b></div>
+        </div>
+        <div class="ind-grain-switch" role="tablist" aria-label="매핑 단위">
+          <button type="button" class="ind-map-btn" data-map-grain="hs6">HS 6단위</button>
+          <button type="button" class="ind-map-btn active" data-map-grain="hs10">HS 10단위</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="ind-map-toolbar">
+          <div class="ind-map-progress" id="hsMapProgress">불러오는 중...</div>
+          <input type="search" class="ind-map-input ind-map-search" id="hsMapSearch" placeholder="HS코드 · 품명 · 업종 검색" autocomplete="off">
+          <div class="ind-grain-switch" role="tablist" aria-label="입력 상태 필터">
+            <button type="button" class="ind-map-btn active" data-map-filter="all">전체</button>
+            <button type="button" class="ind-map-btn" data-map-filter="todo">미입력</button>
+            <button type="button" class="ind-map-btn" data-map-filter="done">입력됨</button>
+          </div>
+        </div>
+        <div class="hint" id="hsMapHint" style="margin-bottom:10px;">업종 칸에 코드나 이름 일부를 입력하면 후보가 나옵니다. Enter 로 확정하고 다음 행으로 이동합니다.</div>
+        <div class="ind-table-wrap ind-map-wrap" id="hsMapBody">불러오는 중...</div>
+        <datalist id="hsMapIndustryList"></datalist>
+      </div>
+    </section>
   </div>
 
   <script src="/static/indicators.js?v=2"></script>
   <script src="/static/indicators_funds.js?v=4"></script>
+  <script src="/static/indicators_hs_map.js?v=1"></script>
 </body>
 </html>
