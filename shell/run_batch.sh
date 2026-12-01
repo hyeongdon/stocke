@@ -68,7 +68,7 @@ case "$1" in
         ;;
     trade-industry)
         SCRIPT="scripts/trade_industry_batch.py"
-        ARGS=(--months 24 --sleep 0.15)
+        ARGS=(--months 24 --sleep 0.15 --hs-depth 10)
         LOG_FILE="$ROOT_DIR/logs/trade_industry_batch.log"
         ;;
     realtime-candle-cleanup)
