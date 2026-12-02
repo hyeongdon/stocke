@@ -1,4 +1,4 @@
-"""주요 지수(VIX·VKOSPI·코스피·코스닥·코스피200 선물·나스닥·다우·국제유가) 조회.
+"""주요 지수(VIX·VKOSPI·코스피·코스닥·코스피200 선물·나스닥·다우·국제유가·주택매매지수) 조회.
 
 VIX·코스피·코스닥·코스피200 선물·나스닥·다우·WTI·브렌트·두바이는 네이버 금융,
 VKOSPI(코스피200 변동성지수)는 증권플러스 시세. 네이버 지수 API에는 VKOSPI가 없다.
@@ -50,6 +50,9 @@ _OIL_SPECS = (
 INDEX_DAY_CHART_URL = (
     "https://api.stock.naver.com/chart/{market}/index/{code}/day"
     "?startDateTime={start}000000&endDateTime={end}235959"
+)
+KB_HOUSING_INDEX_URL = (
+    "https://data-api.kbland.kr/bfmstat/weekMnthlyHuseTrnd/priceIndex"
 )
 _YEAR_SPECS = (
     ("kospi", "domestic", "KOSPI"),
@@ -464,6 +467,71 @@ def _fetch_domestic(code: str) -> Dict[str, Any]:
         "intraday": intraday,
     }
     return row
+
+
+def _fetch_housing_indices() -> List[Dict[str, Any]]:
+    """KB 주간 주택매매가격지수에서 전국과 서울의 월간 지수를 조회한다."""
+    resp = requests.get(
+        KB_HOUSING_INDEX_URL,
+        timeout=15,
+        headers=HEADERS,
+        params={
+            "매매전세코드": "01",
+            "월간주간구분코드": "01",
+        },
+    )
+    resp.raise_for_status()
+    payload = resp.json() or {}
+    data_header = payload.get("dataHeader") or {}
+    if str(data_header.get("resultCode") or "") != "10000":
+        raise RuntimeError(data_header.get("message") or "KB housing index response error")
+
+    data = (payload.get("dataBody") or {}).get("data") or {}
+    dates = data.get("날짜리스트") or []
+    regions = data.get("데이터리스트") or []
+    out: List[Dict[str, Any]] = []
+
+    for region_name, key, label in (
+        ("전국", "housing-national", "주택매매 전국"),
+        ("서울", "housing-seoul", "주택매매 서울"),
+    ):
+        region = next(
+            (row for row in regions if str(row.get("지역명") or "").strip() == region_name),
+            None,
+        )
+        if not region:
+            continue
+        values = [
+            value
+            for value in (_to_float(part) for part in str(region.get("dataList") or "").split())
+            if value is not None and 50.0 <= value <= 200.0
+        ]
+        if len(dates) > 0:
+            if len(values) >= len(dates) + 3:
+                values = values[: len(dates)]
+            else:
+                values = values[-len(dates):]
+        if len(values) < 2:
+            continue
+
+        latest = values[-1]
+        previous = values[-2]
+        change = latest - previous
+        pct = (change / previous * 100.0) if previous else None
+        out.append({
+            "key": key,
+            "label": label,
+            "value": round(latest, 2),
+            "change": round(change, 3),
+            "change_pct": round(pct, 3) if pct is not None else None,
+            "direction": "up" if change > 0 else "down" if change < 0 else "flat",
+            "series": [round(value, 2) for value in values[-72:]],
+            "unit": "지수",
+            "as_of": str(data.get("업데이트일자") or "").strip(),
+        })
+    if not out:
+        raise RuntimeError("KB housing national and Seoul indices empty")
+    return out
 
 
 def _direction_from_compare(compare: object) -> str:
@@ -985,6 +1053,7 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(fn): ("one", name) for name, fn in jobs}
         futs[pool.submit(_fetch_oils)] = ("many", "국제유가")
+        futs[pool.submit(_fetch_housing_indices)] = ("many", "주택매매지수")
         for fut in as_completed(futs):
             kind, name = futs[fut]
             try:
@@ -1008,6 +1077,8 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
         "wti": 7,
         "brent": 8,
         "dubai": 9,
+        "housing-national": 10,
+        "housing-seoul": 11,
     }
     indices.sort(key=lambda row: order.get(str(row.get("key") or row.get("label") or ""), 99))
 

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <title>기본적분석</title>
+  <script src="/static/recent-pages.js?v=4"></script>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="/static/manifest.json">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
@@ -236,6 +237,16 @@
         if (name === 'chart') url.searchParams.delete('view');
         else url.searchParams.set('view', name);
         history.replaceState(null, '', url);
+        const labels = {
+          fundamental: '분석 · 기본적 분석',
+          chart: '분석 · 차트',
+          theme: '분석 · 테마',
+          indicators: '분석 · 지표'
+        };
+        const tracker = window.StockeRecentPages;
+        if (tracker) {
+          tracker.recordPage(`/analysis?view=${encodeURIComponent(name)}`, labels[name] || '분석');
+        }
       }
       document.querySelectorAll('.analysis-view-tab').forEach((t) => {
         t.addEventListener('click', () => showView(t.dataset.view));

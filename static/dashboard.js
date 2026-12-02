@@ -171,6 +171,7 @@ const MARKET_INDEX_GROUPS = [
   { id: 'oil', label: '국제유가', keys: ['wti', 'brent', 'dubai'] },
   { id: 'fear', label: '공포지수', keys: ['vix'] },
   { id: 'vol', label: '변동성', keys: ['vkospi'] },
+  { id: 'housing', label: '주택매매', keys: ['housing-national', 'housing-seoul'] },
 ];
 function renderMarketIndexStrip(items) {
   const list = items || [];
@@ -5745,16 +5746,61 @@ function syncDashStickyOffsets() {
   root.style.setProperty('--dash-wrap-pad', `${Math.max(wrapPad, 24)}px`);
 }
 
-function switchCandTab(name) {
+const RECENT_DASHBOARD_LABELS = {
+  trading: {
+    ladder: '매수사다리',
+    'sell-ladder': '매도사다리',
+    candidates: '자동매매',
+    verify: '전략검증',
+    settings: '트레이딩 설정',
+  },
+  board: { summary: '계좌 요약', fills: '거래내역', orders: '주문' },
+  settings: { status: '가동·배치', alert: '알림 설정' },
+};
+
+function recordDashboardPage(title, tab, sub, extra = {}) {
+  const tracker = window.StockeRecentPages;
+  if (!tracker) return;
+  const params = new URLSearchParams({ tab, sub, ...extra });
+  tracker.recordPage(`/static/dashboard.html?${params.toString()}`, title);
+}
+
+function recordActiveDashboardPage() {
+  const activePane = document.querySelector('.pane.active');
+  if (activePane?.id === 'pane-trading') {
+    const sub = document.querySelector('.trading-subtab.active')?.dataset.tradingSub || 'ladder';
+    if (sub === 'candidates') {
+      const activeCandidate = document.querySelector('.cand-tab.active');
+      const cand = activeCandidate?.dataset.cand || 'rwm';
+      const title = activeCandidate?.textContent.trim() || RECENT_DASHBOARD_LABELS.trading.candidates;
+      recordDashboardPage(`${RECENT_DASHBOARD_LABELS.trading.candidates} · ${title}`, 'trading', sub, { cand });
+    } else {
+      recordDashboardPage(RECENT_DASHBOARD_LABELS.trading[sub], 'trading', sub);
+    }
+    return;
+  }
+  if (activePane?.id === 'pane-board') {
+    const sub = document.querySelector('.history-subtab.active')?.dataset.historySub || 'summary';
+    recordDashboardPage(RECENT_DASHBOARD_LABELS.board[sub], 'board', sub);
+    return;
+  }
+  if (activePane?.id === 'pane-settings') {
+    const sub = document.querySelector('.settings-subtab.active')?.dataset.settingsSub || 'status';
+    recordDashboardPage(RECENT_DASHBOARD_LABELS.settings[sub], 'settings', sub);
+  }
+}
+
+function switchCandTab(name, recordVisit = true) {
   document.querySelectorAll('.cand-tab').forEach((t) => {
     t.classList.toggle('active', t.dataset.cand === name);
   });
   document.querySelectorAll('.cand-pane').forEach((p) => {
     p.classList.toggle('active', p.dataset.candPane === name);
   });
+  if (recordVisit) recordActiveDashboardPage();
 }
 
-function switchTradingSubTab(name) {
+function switchTradingSubTab(name, recordVisit = true) {
   document.querySelectorAll('.trading-subtab').forEach((t) => {
     t.classList.toggle('active', t.dataset.tradingSub === name);
   });
@@ -5771,6 +5817,7 @@ function switchTradingSubTab(name) {
     if (frame && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
   }
   if (name === 'settings') loadSettings();
+  if (recordVisit) recordActiveDashboardPage();
 }
 
 function switchAutoSubTab(name) {
@@ -5788,15 +5835,15 @@ function switchAutoSubTab(name) {
   }
 }
 
-function switchTab(name) {
+function switchTab(name, recordVisit = true) {
   if (name === 'trades') {
-    switchTab('board');
-    switchHistorySubTab('fills');
+    switchTab('board', false);
+    switchHistorySubTab('fills', recordVisit);
     return;
   }
   if (name === 'alert') {
-    switchTab('settings');
-    switchSettingsSubTab('alert');
+    switchTab('settings', false);
+    switchSettingsSubTab('alert', recordVisit);
     return;
   }
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
@@ -5807,16 +5854,17 @@ function switchTab(name) {
   }
   if (name === 'board') {
     const sub = document.querySelector('.history-subtab.active')?.dataset.historySub || 'summary';
-    switchHistorySubTab(sub);
+    switchHistorySubTab(sub, recordVisit);
   }
   if (name === 'settings') {
     loadStatus();
     loadThemeBatchStatus();
+    if (recordVisit) recordActiveDashboardPage();
   }
-  if (name === 'trading') switchTradingSubTab('ladder');
+  if (name === 'trading') switchTradingSubTab('ladder', recordVisit);
 }
 
-function switchHistorySubTab(name) {
+function switchHistorySubTab(name, recordVisit = true) {
   document.querySelectorAll('.history-subtab').forEach((t) => {
     t.classList.toggle('active', t.dataset.historySub === name);
   });
@@ -5827,9 +5875,10 @@ function switchHistorySubTab(name) {
   if (name === 'summary') requestAnimationFrame(() => loadPerformance(true));
   else if (name === 'fills') loadSells();
   else if (name === 'orders') loadOrders();
+  if (recordVisit) recordActiveDashboardPage();
 }
 
-function switchSettingsSubTab(name) {
+function switchSettingsSubTab(name, recordVisit = true) {
   document.querySelectorAll('.settings-subtab').forEach((t) => {
     t.classList.toggle('active', t.dataset.settingsSub === name);
   });
@@ -5839,6 +5888,7 @@ function switchSettingsSubTab(name) {
     loadTelegram();
     refreshConditionAlertStatuses();
   }
+  if (recordVisit) recordActiveDashboardPage();
 }
 
 /* ===== Refresh orchestration ===== */
@@ -5968,7 +6018,26 @@ document.addEventListener('DOMContentLoaded', () => {
   bindPositionSellButtons();
   const requestedTab = new URLSearchParams(window.location.search).get('tab');
   if (['trading', 'board', 'trades', 'settings', 'alert'].includes(requestedTab)) {
-    switchTab(requestedTab);
+    const params = new URLSearchParams(window.location.search);
+    switchTab(requestedTab, false);
+    const resolvedTab = requestedTab === 'trades'
+      ? 'board'
+      : requestedTab === 'alert'
+        ? 'settings'
+        : requestedTab;
+    const sub = params.get('sub');
+    if (resolvedTab === 'trading' && ['ladder', 'sell-ladder', 'candidates', 'verify', 'settings'].includes(sub)) {
+      switchTradingSubTab(sub, false);
+      const candidate = params.get('cand');
+      if (sub === 'candidates' && ['rwm', 'screener', 'sangtta', 'breakout', 'fractal', 'jongga', 'ma1592'].includes(candidate)) {
+        switchCandTab(candidate, false);
+      }
+    } else if (resolvedTab === 'board' && ['summary', 'fills', 'orders'].includes(sub)) {
+      switchHistorySubTab(sub, false);
+    } else if (resolvedTab === 'settings' && ['status', 'alert'].includes(sub)) {
+      switchSettingsSubTab(sub, false);
+    }
+    recordActiveDashboardPage();
   }
   refreshAll();
   if (document.querySelector('.cand-tab.active')?.dataset.cand === 'rwm') loadRwm();

@@ -192,6 +192,23 @@ class AnalysisMemo(Base):
     )
 
 
+class RecentPage(Base):
+    __tablename__ = "recent_pages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(120), nullable=False, index=True)
+    page_key = Column(String(2048), nullable=False)
+    url = Column(String(2048), nullable=False)
+    title = Column(String(160), nullable=False)
+    visit_count = Column(Integer, nullable=False, default=1)
+    visited_at = Column(DateTime, nullable=False, default=_utc_now_naive)
+
+    __table_args__ = (
+        UniqueConstraint("username", "page_key", name="uq_recent_page_user_key"),
+        Index("idx_recent_page_user_visited", "username", "visited_at"),
+    )
+
+
 class NotificationDefinition(Base):
     __tablename__ = "notification_definitions"
 
