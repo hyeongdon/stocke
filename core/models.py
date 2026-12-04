@@ -1219,6 +1219,22 @@ class HsIndustryMap(Base):
     )
 
 
+class TradeRepresentativeStock(Base):
+    """수출입 집계 분류별 대표종목 매핑."""
+    __tablename__ = "trade_representative_stocks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grain = Column(String(10), nullable=False, index=True)
+    grain_key = Column(String(80), nullable=False, index=True)
+    stock_code = Column(String(6), nullable=False)
+    stock_name = Column(String(100), nullable=False)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("grain", "grain_key", name="uq_trade_rep_stock_grain_key"),
+    )
+
+
 class ChartDrawing(Base):
     __tablename__ = "chart_drawings"
 

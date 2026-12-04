@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="Stocke">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="theme-color" content="#131720">
-  <link rel="stylesheet" href="/static/dashboard.css?v=156">
+  <link rel="stylesheet" href="/static/dashboard.css?v=158">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="/static/recent-pages.js?v=4"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -30,7 +30,7 @@
       <nav class="tabs tabs-scroll" aria-label="메인 메뉴">
         <a href="#" class="tab tab-link" data-tab="trading">트레이딩</a>
         <a href="#" class="tab tab-link" data-tab="board">대시보드</a>
-        <a href="/analysis" class="tab-link">분석 ↗</a>
+        <a href="/analysis" class="tab-link">분석</a>
         <a href="#" class="tab tab-link" data-tab="settings">설정</a>
       </nav>
       <div class="topbar-actions">
@@ -61,19 +61,6 @@
       <div class="auto-subpane active" id="auto-sub-monitor">
         <div class="auto-layout">
 
-        <!-- 바로가기 -->
-        <div class="home-shortcuts" aria-label="바로가기">
-          <a href="/ladder" class="home-shortcut">
-            <span class="home-shortcut-kicker">바로가기</span>
-            <span class="home-shortcut-label">매수사다리</span>
-            <span class="home-shortcut-desc">매수사다리 감시 · 판정</span>
-          </a>
-          <a href="/analysis" class="home-shortcut">
-            <span class="home-shortcut-kicker">바로가기</span>
-            <span class="home-shortcut-label">분석</span>
-            <span class="home-shortcut-desc">기본적분석 · 차트 · 테마</span>
-          </a>
-        </div>
         <section class="home-recent-pages card compact-card" aria-labelledby="recentPagesHeading">
           <div class="card-head">
             <div>
@@ -174,7 +161,7 @@
           id="tradingSellLadderFrame"
           class="trading-ladder-frame"
           title="매도사다리"
-          data-src="/static/sell_ladder.html?embed=1&v=5"
+          data-src="/static/sell_ladder.html?embed=1&v=6"
         ></iframe>
       </div>
       <div class="trading-subpane" id="trading-sub-verify">
@@ -465,7 +452,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/dashboard.js?v=207"></script>
+  <script src="/static/dashboard.js?v=213"></script>
   <script src="/static/telegram-price-alert.js?v=3"></script>
 </body>
 </html>

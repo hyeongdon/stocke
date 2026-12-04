@@ -1488,6 +1488,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.market-index-item.mi-unavailable .mi-value { color: var(--muted); }
 .market-index-item .mi-delta {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1747,8 +1748,7 @@ html.mode-real, body.mode-real { --if-price-line: #000; }
   width: 100%;
 }
 .auto-layout > .card,
-.auto-layout > .grid,
-.auto-layout > .home-shortcuts { width: 100%; margin-top: 0 !important; }
+.auto-layout > .grid { width: 100%; margin-top: 0 !important; }
 .auto-layout .auto-split { gap: 8px; }
 .auto-layout .auto-chart { height: 72px; }
 .cand-tabs-head {
@@ -2067,47 +2067,6 @@ html.mode-real, body.mode-real { --if-price-line: #000; }
 .compact-card .card-head h3 { font-size: 12px; }
 .compact-card .card-head .hint { font-size: 10px; line-height: 1.4; }
 
-.home-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.home-shortcut {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px 14px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  text-decoration: none;
-  color: inherit;
-  transition: border-color .15s ease, background .15s ease, transform .12s ease;
-}
-.home-shortcut:hover {
-  border-color: var(--border-light);
-  background: var(--card-hover);
-  transform: translateY(-1px);
-}
-.home-shortcut:active { transform: translateY(0); }
-.home-shortcut-kicker {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: .4px;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.home-shortcut-label {
-  font-size: 15px;
-  font-weight: 800;
-  letter-spacing: -.2px;
-  color: var(--text);
-}
-.home-shortcut-desc {
-  font-size: 11px;
-  color: var(--text-secondary);
-  line-height: 1.35;
-}
 .home-recent-pages { width: 100%; }
 .home-recent-list {
   display: grid;
@@ -2144,7 +2103,6 @@ html.mode-real, body.mode-real { --if-price-line: #000; }
 }
 .home-recent-time { color: var(--muted); font-size: 10px; }
 @media (max-width: 520px) {
-  .home-shortcuts { grid-template-columns: 1fr; }
   .home-recent-list { grid-template-columns: 1fr; }
 }
 

@@ -109,6 +109,10 @@ MAX_EXPORT_ROWS=10000
 # data.go.kr 에서 발급 — Itemtrade는 별도 활용신청 필요할 수 있음
 DATA_GO_KR_SERVICE_KEY=your_service_key_here
 
+# FRED API (하이일드 스프레드)
+# fred.stlouisfed.org 에서 무료 발급
+FRED_API_KEY=your_fred_api_key_here
+
 # 텔레그램 알림 설정
 # 봇 토큰(@BotFather)과 채팅 ID (필수)
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here

@@ -129,6 +129,10 @@ def is_ladder_rule(rule: str) -> bool:
     return str(rule or "").startswith("L") and ":" in str(rule)
 
 
+def is_stop_loss_rule(rule: str) -> bool:
+    return str(rule or "").startswith("SL:P")
+
+
 def _is_grace_rule(rule: str) -> bool:
     return rule in TAKE_PROFIT_RULES or is_ladder_rule(rule)
 
@@ -145,6 +149,11 @@ def sell_rule_label(rule: str) -> str:
     r = str(rule or "")
     if r in SELL_RULE_LABEL:
         return SELL_RULE_LABEL[r]
+    if r.startswith("SL:P"):
+        try:
+            return f"손절가 {int(float(r[4:])):,}원 이탈"
+        except ValueError:
+            return r
     if not is_ladder_rule(r):
         return r
     head, body = r.split(":", 1)
@@ -170,6 +179,8 @@ def sell_rule_label(rule: str) -> str:
 
 
 def sell_reason_code(rule: str) -> str:
+    if str(rule or "").startswith("SL:P"):
+        return "LADDER_STOP_LOSS"
     if is_ladder_rule(rule):
         return "LADDER_SELL"
     return SELL_REASON_CODE.get(rule, "LADDER_MANUAL")
@@ -461,12 +472,17 @@ def normalize_sell_ladder(raw: Any) -> Dict[str, Any]:
 
     levels: type=price|ma, side=reach(도달)|break(이탈), arm=none|cross(상회·하회 확인 후 발화),
     pct = 기준수량 대비 %. arm_pct>0 이면 이탈(break) 차수는 최고수익률이 그 % 이상일 때만 매도.
+    stop_loss_price 는 평단보다 낮을 때 가격 도달 감시에서 잔량 전량 매도한다.
     """
     raw = raw if isinstance(raw, dict) else {}
     try:
         arm_pct = round(max(0.0, min(100.0, float(raw.get("arm_pct") or 0))), 2)
     except (TypeError, ValueError):
         arm_pct = 0.0
+    try:
+        stop_loss_price = max(0, int(float(raw.get("stop_loss_price") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        stop_loss_price = 0
     levels: List[Dict[str, Any]] = []
     for lv in (raw.get("levels") or [])[:SELL_LADDER_MAX_LEVELS]:
         if not isinstance(lv, dict):
@@ -493,6 +509,7 @@ def normalize_sell_ladder(raw: Any) -> Dict[str, Any]:
     return {
         "enabled": bool(raw.get("enabled")) and bool(levels),
         "arm_pct": arm_pct,
+        "stop_loss_price": stop_loss_price,
         "levels": levels,
     }
 
@@ -542,6 +559,14 @@ def evaluate_sell_ladder(plan: Dict[str, Any], *, price: float, hold: int,
         "flags": flags, "arm_flags": arm_flags, "ladder": True,
     }
     if not sl["enabled"] or hold <= 0 or price <= 0:
+        return out
+    stop_loss_price = int(sl.get("stop_loss_price") or 0)
+    if (stop_loss_price > 0 and avg > stop_loss_price and price <= stop_loss_price):
+        stop_rule = f"SL:P{stop_loss_price}"
+        if not flags.get(stop_rule):
+            sells.append({"rule": stop_rule, "qty": int(hold)})
+            flags[stop_rule] = True
+        out["flags"] = flags
         return out
     rules = [sell_ladder_rule(i, lv) for i, lv in enumerate(sl["levels"])]
     remaining = int(hold)

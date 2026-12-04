@@ -14,8 +14,8 @@
   <meta name="apple-mobile-web-app-title" content="Stocke">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="theme-color" content="#131720">
-  <link rel="stylesheet" href="/static/dashboard.css?v=153">
-  <link rel="stylesheet" href="/static/analysis.css?v=33">
+  <link rel="stylesheet" href="/static/dashboard.css?v=156">
+  <link rel="stylesheet" href="/static/analysis.css?v=35">
   <script src="/static/theme-sync.js?v=3"></script>
 </head>
 <body>
@@ -29,14 +29,21 @@
       <nav class="tabs tabs-scroll" aria-label="메인 메뉴">
         <a href="/static/dashboard.html?tab=trading" class="tab-link">트레이딩</a>
         <a href="/static/dashboard.html?tab=board" class="tab-link">대시보드</a>
-        <a href="/analysis" class="tab-link active" aria-current="page">분석 ↗</a>
+        <a href="/analysis" class="tab-link active" aria-current="page">분석</a>
         <a href="/static/dashboard.html?tab=settings" class="tab-link">설정</a>
       </nav>
-      <div class="topbar-actions analysis-filters" hidden>
-        <input type="search" id="codeSearch" class="analysis-search" placeholder="종목코드/종목명" maxlength="30" autocomplete="off" enterkeyhint="search" list="codeSearchList">
-        <datalist id="codeSearchList"></datalist>
-        <button class="btn sm primary" id="btnRefresh" type="button">새로고침</button>
-        <span class="updated">갱신: <span id="lastUpdated">-</span></span>
+      <div class="topbar-actions">
+        <span id="connBadge" class="conn-badge warn"><span class="dot"></span><span id="connText">확인 중</span></span>
+        <span id="accountType" class="conn-badge off" style="display:none;"></span>
+        <span class="updated topbar-updated">갱신 <span id="lastUpdated">-</span></span>
+        <label class="updated topbar-auto-refresh">
+          <input type="checkbox" id="autoRefresh" checked> 자동(30s)
+        </label>
+        <button type="button" class="btn sm icon-btn topbar-refresh" id="refreshAll" title="새로고침" aria-label="새로고침">⟳</button>
+        <a class="btn sm topbar-site-switch" id="btnSiteSwitch" href="#" title="계정 전환">계정 전환</a>
+        <a class="btn sm topbar-glossary" href="/static/glossary.html" title="용어정리" aria-label="용어정리">📖</a>
+        <a class="btn sm topbar-api" href="/api-explorer" title="API 탐색">API</a>
+        <a class="btn sm topbar-logout" href="/auth/logout" title="로그아웃">로그아웃</a>
       </div>
     </div>
   </header>
@@ -82,6 +89,12 @@
         </button>
       </div>
       <div class="card-body analysis-toolbar" id="filterPanel">
+        <div class="analysis-filters analysis-stock-tools" hidden>
+          <label class="analysis-stock-search">종목
+            <input type="search" id="codeSearch" class="analysis-search" placeholder="종목코드/종목명" maxlength="30" autocomplete="off" enterkeyhint="search" list="codeSearchList">
+          </label>
+          <datalist id="codeSearchList"></datalist>
+        </div>
         <label>시장
           <select id="fltMarket">
             <option value="">전체</option>
@@ -197,27 +210,111 @@
 
   <div class="toast" id="toast"></div>
   <script src="/static/investor-history.js?v=8"></script>
-  <script src="/static/analysis.js?v=50"></script>
+  <script src="/static/analysis.js?v=51"></script>
   <script src="/static/telegram-price-alert.js?v=2"></script>
   <script>
     (function () {
-      const filters = document.querySelector('.analysis-filters');
       const EMBED_VIEWS = new Set(['chart', 'theme', 'indicators']);
+      const siteSwitch = document.getElementById('btnSiteSwitch');
+      let currentView = 'chart';
+      let autoRefreshTimer = null;
+      function applySiteSwitchLink(isMock) {
+        if (!siteSwitch) return;
+        const realUrl = window._realSiteUrl || 'http://144.24.81.83:8001/dashboard';
+        const mockUrl = window._mockSiteUrl || 'https://hyungdon.store/login?next=/dashboard';
+        if (isMock) {
+          siteSwitch.href = realUrl;
+          siteSwitch.textContent = '💰 실전';
+          siteSwitch.title = '실전투자 사이트로 이동';
+        } else {
+          siteSwitch.href = mockUrl;
+          siteSwitch.textContent = '🧪 모의';
+          siteSwitch.title = '모의투자 사이트로 이동';
+        }
+      }
+      try {
+        const cachedMode = sessionStorage.getItem('account_mock_mode');
+        if (cachedMode !== null) applySiteSwitchLink(cachedMode === 'true');
+      } catch (_) {}
+      async function refreshHeaderStatus() {
+        const connBadge = document.getElementById('connBadge');
+        const connText = document.getElementById('connText');
+        const accountType = document.getElementById('accountType');
+        try {
+          const health = await fetch('/health', { credentials: 'same-origin' });
+          if (!health.ok) throw new Error(`HTTP ${health.status}`);
+          connBadge.className = 'conn-badge';
+          connText.textContent = '서버 연결됨';
+        } catch (error) {
+          connBadge.className = 'conn-badge off';
+          connText.textContent = '서버 응답 없음';
+          accountType.style.display = '';
+          accountType.className = 'conn-badge warn';
+          accountType.textContent = '계정 상태 확인 불가';
+          console.warn('분석 헤더의 서버 상태를 확인하지 못했습니다.', error);
+          return;
+        }
+        try {
+          const response = await fetch('/api/status', { credentials: 'same-origin' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const status = await response.json();
+          if (status.real_site_url) window._realSiteUrl = status.real_site_url;
+          if (status.mock_site_url) window._mockSiteUrl = status.mock_site_url;
+          const isReal = status.mock_mode === false || status.account_type === '실계좌' || status.account_type === '실전투자';
+          if (typeof window.syncAccountTheme === 'function') window.syncAccountTheme(isReal);
+          applySiteSwitchLink(!isReal);
+          accountType.style.display = '';
+          accountType.className = `conn-badge ${isReal ? 'mode-real-badge' : 'mode-mock-badge'}`;
+          accountType.innerHTML = `<span class="dot"></span>${isReal ? '⚡ 실계좌' : '🎮 모의투자'} · ${status.websocket_connected ? '키움 연결' : '키움 미연결'}`;
+        } catch (error) {
+          accountType.style.display = '';
+          accountType.className = 'conn-badge warn';
+          accountType.textContent = '계정 상태 확인 실패';
+          console.warn('분석 헤더의 계정 상태를 확인하지 못했습니다.', error);
+        }
+        document.getElementById('lastUpdated').textContent = new Date().toLocaleTimeString('ko-KR');
+      }
+      function refreshActiveView() {
+        if (currentView === 'fundamental') {
+          if (typeof window.loadList === 'function') window.loadList();
+          return;
+        }
+        const frame = document.querySelector(`#analysis-view-${currentView} iframe`);
+        if (frame && frame.contentWindow) frame.contentWindow.location.reload();
+      }
+      function setupAutoRefresh() {
+        if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+        if (!document.getElementById('autoRefresh').checked) return;
+        autoRefreshTimer = setInterval(() => {
+          refreshHeaderStatus();
+          if (currentView === 'fundamental' && typeof window.loadList === 'function') {
+            window.loadList({ autoSelect: false });
+          }
+        }, 30000);
+      }
       function embedSrc(base) {
-        const code = new URLSearchParams(location.search).get('code') || '';
+        const params = new URLSearchParams(location.search);
+        const code = params.get('code') || '';
         if (!code || !/^\d{1,6}$/.test(code)) return base;
         const u = new URL(base, location.origin);
         u.searchParams.set('code', code.padStart(6, '0'));
+        if (params.get('sell') === '1') {
+          u.searchParams.set('sell', '1');
+          const qty = Number(params.get('qty'));
+          const avg = Number(params.get('avg'));
+          if (Number.isFinite(qty) && qty > 0) u.searchParams.set('qty', String(qty));
+          if (Number.isFinite(avg) && avg > 0) u.searchParams.set('avg', String(avg));
+        }
         return u.pathname + u.search;
       }
       function showView(name) {
+        currentView = name;
         document.querySelectorAll('.analysis-view-tab').forEach((t) => {
           t.classList.toggle('active', t.dataset.view === name);
         });
         document.querySelectorAll('.analysis-view').forEach((v) => {
           v.hidden = v.id !== 'analysis-view-' + name;
         });
-        if (filters) filters.hidden = name !== 'fundamental';
         const frame = document.querySelector('#analysis-view-' + name + ' iframe');
         if (frame) {
           const next = embedSrc(frame.dataset.src);
@@ -255,6 +352,13 @@
       if (initial === 'fundamental') showView('fundamental');
       else if (EMBED_VIEWS.has(initial)) showView(initial);
       else showView('chart');
+      document.getElementById('refreshAll').addEventListener('click', () => {
+        refreshActiveView();
+        refreshHeaderStatus();
+      });
+      document.getElementById('autoRefresh').addEventListener('change', setupAutoRefresh);
+      refreshHeaderStatus();
+      setupAutoRefresh();
     })();
   </script>
 </body>

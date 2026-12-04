@@ -1065,7 +1065,8 @@ function detailRestHtml(stockCode, { priceBlock, metaBlock, emptyFinance }) {
     ${metaBlock
       ? `<div class="detail-section"><div class="detail-section-title">메타</div><div class="detail-grid">${metaBlock}</div></div>`
       : ''}
-    ${stockInvestorHistoryHtml(c)}`;
+    ${stockInvestorHistoryHtml(c)}
+    ${stockResearchReportsHtml(c)}`;
 }
 
 /** 차트 DOM을 먼저 붙이고 일봉 로딩을 즉시 시작 (재무 API와 병행). */
@@ -1104,6 +1105,7 @@ function fillDetailFromRow(row) {
   }
   updateIndicatorFields();
   loadCompanyProfile(row.stock_code);
+  loadNaverResearchReports(row.stock_code);
 }
 
 function fillDetailFallback(code, name) {
@@ -1124,6 +1126,7 @@ function fillDetailFallback(code, name) {
   }
   updateIndicatorFields();
   loadCompanyProfile(c);
+  loadNaverResearchReports(c);
 }
 
 function renderDetail(row) {
@@ -1142,6 +1145,40 @@ function stockInvestorHistoryHtml(stockCode) {
     <div class="if-stock-title"><strong>외국인·기관 순매수</strong><label>기간 <select data-investor-days aria-label="수급 조회 기간"><option value="20" selected>20일</option><option value="60">60일</option></select></label></div>
     <div class="if-stock-result" data-stock-investor-result aria-live="polite">차트 조회 후 수급 내역을 불러옵니다.</div>
   </section>`;
+}
+
+function stockResearchReportsHtml(stockCode) {
+  return `<section class="analysis-research-reports detail-section" data-stock-research-code="${esc(stockCode)}" aria-label="네이버 리서치 자료">
+    <div class="detail-section-title">네이버 리서치 <span class="hint">최근 1년</span></div>
+    <div class="analysis-research-result" data-research-result aria-live="polite">자료 조회 중…</div>
+  </section>`;
+}
+
+function renderResearchReports(data) {
+  const reports = Array.isArray(data.reports) ? data.reports : [];
+  if (!reports.length) return '<div class="hint">최근 1년 내 리서치 자료가 없습니다.</div>';
+  return `<div class="analysis-research-count">최근 1년 · ${reports.length}건</div>
+    <ul class="analysis-research-list">${reports.map((report) => `<li>
+      <a href="${esc(report.url)}" target="_blank" rel="noopener noreferrer">${esc(report.title || '제목 없음')}</a>
+      <span class="analysis-research-meta">${esc(report.date)}${report.broker ? ` · ${esc(report.broker)}` : ''}</span>
+    </li>`).join('')}</ul>`;
+}
+
+async function loadNaverResearchReports(stockCode) {
+  const code = String(stockCode || '').trim().replace(/^A/i, '').replace(/\D/g, '').padStart(6, '0');
+  if (!code || code === '000000' || (state.selectedCode && state.selectedCode !== code)) return;
+  const section = $('detailBody').querySelector(`[data-stock-research-code="${code}"]`);
+  const result = section && section.querySelector('[data-research-result]');
+  if (!result) return;
+  result.innerHTML = '<div class="hint">최근 1년 자료를 불러오는 중…</div>';
+  try {
+    const data = await fetchJSON(`/fundamentals/${encodeURIComponent(code)}/research-reports`);
+    if (state.selectedCode !== code || !result.isConnected) return;
+    result.innerHTML = renderResearchReports(data);
+  } catch (error) {
+    if (state.selectedCode !== code || !result.isConnected) return;
+    result.innerHTML = `<div class="hint">네이버 리서치 자료를 불러오지 못했습니다: ${esc(error.message || '조회 오류')} <button type="button" class="btn sm" data-research-retry="${esc(code)}">다시 조회</button></div>`;
+  }
 }
 
 function loadStockInvestorHistoryForDetail(stockCode) {
@@ -1598,6 +1635,7 @@ function financeStripHtml(row) {
     ['ROE', fmtPct(row.roe)],
     ['PER', fmtFloat(row.per, 2)],
     ['PBR', fmtFloat(row.pbr, 2)],
+    ['시총', fmtEok(row.market_cap)],
     ['매출', fmtEok(row.revenue)],
     ['영업익', fmtEok(row.operating_profit)],
     ['부채비율', debtPct === null ? '-' : fmtFloat(debtPct, 1) + '%'],
@@ -2685,7 +2723,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (phoneLayout() && hasActiveFilters()) filterUserOpen = true;
   applyFilterPanel();
   syncSortDirButton();
-  $('btnRefresh').onclick = () => loadList();
   $('btnFilterToggle').onclick = () => {
     filterUserOpen = !filterUserOpen;
     applyFilterPanel();
@@ -2857,4 +2894,9 @@ document.querySelectorAll('.analysis-view-tab').forEach((tab) => {
       handoffChartStockToAnalysis();
     }
   }, true);
+});
+
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-research-retry]');
+  if (button) loadNaverResearchReports(button.dataset.researchRetry);
 });

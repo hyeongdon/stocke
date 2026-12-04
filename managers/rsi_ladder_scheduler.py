@@ -35,6 +35,7 @@ from utils.rsi_ladder import (
     evaluate_exit,
     evaluate_price_entry,
     evaluate_sell_ladder,
+    is_stop_loss_rule,
     execution_avg_price,
     get_ladder_store,
     is_ladder_rule,
@@ -495,7 +496,7 @@ class RsiLadderScheduler:
                             plan["sell_flags"] = ex["flags"]
                             before = plan.get("status")
                             self._queue_sell(plan, rules, sum(s["qty"] for s in ex["sells"]), price, hold,
-                                             grace=True, status_before=before)
+                                             grace=is_take_profit(rules), status_before=before)
                             plan["status"] = "EXITING"
                             get_ladder_store().save()
                             self._snap_cache.pop(plan["id"], None)
@@ -975,7 +976,7 @@ class RsiLadderScheduler:
                         changed = True
                     elif so.status in ("FAILED", "CANCELLED"):
                         for r in ps.get("rules") or []:
-                            if r in ("S0", "S1", "S2", "S3") or is_ladder_rule(r):
+                            if r in ("S0", "S1", "S2", "S3") or is_ladder_rule(r) or is_stop_loss_rule(r):
                                 plan.setdefault("sell_flags", {}).pop(r, None)
                         plan["pending_sell"] = None
                         store.add_event(plan["id"], "SELL_FAIL", f"매도 실패: {so.sell_reason_detail or so.status}",
@@ -1193,6 +1194,8 @@ class RsiLadderScheduler:
             arm = plan.get("sell_arm_flags") or {}
             plan["sell_arm_flags"] = {k: v for k, v in arm.items() if k in keep}
             bits = [f"{len(sl['levels'])}개 차수"]
+            if sl.get("stop_loss_price"):
+                bits.append(f"손절가 {_won(sl['stop_loss_price'])}")
             if sl.get("arm_pct"):
                 bits.append(f"익절무장 +{sl['arm_pct']:g}%")
             cross_n = sum(1 for lv in sl["levels"] if lv.get("arm") == "cross")

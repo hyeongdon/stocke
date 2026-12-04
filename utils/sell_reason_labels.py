@@ -38,6 +38,7 @@ SELL_REASON_KO = {
     "LADDER_S3": "매수사다리 익절 MA20 이탈",
     "LADDER_MANUAL": "매수사다리 수동 매도",
     "LADDER_SELL": "매도사다리",
+    "LADDER_STOP_LOSS": "매수사다리 손절가",
 }
 
 # 표시/기록 축약 별칭 (TP1_GAP → T1_GAP 등)

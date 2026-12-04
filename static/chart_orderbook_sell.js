@@ -5,6 +5,7 @@
 const SELL_PLANS_KEY = 'chartOrderbookSellPlans';
 const SELL_PRICE_COLOR = '#ec4899';
 const SELL_MA_COLOR = '#06b6d4';
+const SELL_STOP_COLOR = '#ef4444';
 const SELL_MODES = {
   price: '가격',
   ma: '이동평균선',
@@ -21,6 +22,7 @@ const SELL_PRESETS = {
   front: '앞차수 많이',
   back: '뒷차수 많이',
 };
+const SELL_DEFAULT_STOP_LOSS_RATE = 15;
 const SELL_MAS = {
   ma5: 'MA5',
   ma20: 'MA20',
@@ -48,6 +50,9 @@ function defaultSellPlan() {
     mode: 'ma',
     qty: 0,
     avg: 0,
+    stopLossPrice: 0,
+    stopLossRate: SELL_DEFAULT_STOP_LOSS_RATE,
+    stopLossInitialized: false,
     count: 4,
     firstPct: 5,
     gapPct: 5,
@@ -123,6 +128,22 @@ class SellPlanner {
     }
     const saved = readSellPlans()[code];
     this.plan = Object.assign(defaultSellPlan(), saved || {});
+    if (saved && !Object.prototype.hasOwnProperty.call(saved, 'stopLossInitialized')) {
+      this.plan.stopLossInitialized = true;
+    }
+    const params = new URLSearchParams(location.search);
+    const launchSell = params.get('sell') === '1' && normalizeStockCode(params.get('code')) === code;
+    if (launchSell) {
+      const qty = Number(params.get('qty'));
+      const avg = Number(params.get('avg'));
+      if (Number.isFinite(qty) && qty > 0) this.plan.qty = qty;
+      if (Number.isFinite(avg) && avg > 0) this.plan.avg = avg;
+      if (!(Number(this.plan.stopLossPrice) > 0)) {
+        this.plan.stopLossRate = SELL_DEFAULT_STOP_LOSS_RATE;
+        this.plan.stopLossInitialized = false;
+      }
+      this.plan.open = true;
+    }
     if (!!this.plan.open !== this.open) {
       this.setOpen(!!this.plan.open);
       return;
@@ -137,6 +158,15 @@ class SellPlanner {
     if (p === this.currentPrice) return;
     const first = !this.currentPrice;
     this.currentPrice = p;
+    if (first && !this.plan.stopLossInitialized) {
+      const avg = this.holding().avg;
+      if (avg > 0) {
+        this.plan.stopLossPrice = roundTick(avg * (1 - SELL_DEFAULT_STOP_LOSS_RATE / 100));
+        this.plan.stopLossRate = SELL_DEFAULT_STOP_LOSS_RATE;
+        this.plan.stopLossInitialized = true;
+        this.save();
+      }
+    }
     if (first && this.open && !this.plan.levels.length) this.generate();
     this.render();
     if (first) this.drawLines();
@@ -245,8 +275,19 @@ class SellPlanner {
     const field = t.dataset.field;
     if (field) {
       if (field === 'mode' || field === 'preset') p[field] = t.value;
+      else if (field === 'stopLossPrice') {
+        p[field] = Math.max(0, Math.round(splitNum(t.value)));
+        p.stopLossInitialized = true;
+      }
+      else if (field === 'stopLossRate') {
+        const rate = Math.max(0, Math.min(99, Math.abs(splitNum(t.value))));
+        const avg = this.holding().avg;
+        p.stopLossPrice = avg > 0 && rate > 0 ? roundTick(avg * (1 - rate / 100)) : 0;
+        p.stopLossRate = rate;
+        p.stopLossInitialized = true;
+      }
       else p[field] = splitNum(t.value);
-      if (field !== 'qty' && field !== 'armPct') this.generate();
+      if (field !== 'qty' && field !== 'armPct' && field !== 'stopLossPrice' && field !== 'stopLossRate') this.generate();
     }
     const lvIdx = t.dataset.level;
     if (lvIdx != null) {
@@ -302,7 +343,16 @@ class SellPlanner {
       }));
       levels[levels.length - 1].pct = Math.round((100 - levels.slice(0, -1).reduce((a, l) => a + l.pct, 0)) * 100) / 100;
       const armPct = Math.max(0, Number(this.plan.armPct) || 0);
-      const desc = (armPct ? `익절 무장 +${armPct}% (이탈 차수)\n` : '')
+      const stopLossPrice = Math.max(0, Math.round(Number(this.plan.stopLossPrice) || 0));
+      const holding = this.compute();
+      if (stopLossPrice > 0 && holding.avg > 0 && stopLossPrice >= holding.avg) {
+        alert('손절가는 평단보다 낮게 입력하세요.');
+        return;
+      }
+      const stopLoss = this.stopLossEstimate(holding);
+      const stopLossRateText = stopLoss.rate == null ? '평단 확인 불가' : `평단 대비 -${stopLoss.rate.toFixed(2)}%`;
+      const desc = (stopLossPrice ? `손절가 ${splitFmt(stopLossPrice)}원 · ${stopLossRateText}에서 잔량 전량 매도\n${stopLoss.text}\n` : '')
+        + (armPct ? `익절 무장 +${armPct}% (이탈 차수)\n` : '')
         + levels.map((l, i) => `${i + 1}차 ${l.type === 'ma'
           ? `MA${l.ma}${l.offset ? ` ${l.offset > 0 ? '+' : ''}${l.offset}%` : ''}`
           : `${splitFmt(l.price)}원`} ${SELL_SIDES[l.side] || l.side}${sellArmLabel(l) ? ` ·${sellArmLabel(l)}` : ''} → ${l.pct}%`).join('\n');
@@ -310,7 +360,7 @@ class SellPlanner {
         + '• 도달: 현재가 ≥ 목표가 / 이탈: 현재가 < 목표가\n'
         + '• 상회 후(이탈): 켠 뒤 목표가 위에 한 번 닿아야 무장 · 하회 후(도달): 먼저 아래\n'
         + '• 익절 무장%: 이탈 차수만 최고수익률 조건\n'
-        + '• 가격 차수=장중 10분, MA 차수=15:05 · 텔레그램 3분 유예\n\n실제 주문이 나갑니다. 진행할까요?');
+        + '• 가격·손절가=장중 10분 감시, MA 차수=15:05 · 손절은 익절 유예 없음\n\n실제 주문이 나갑니다. 진행할까요?');
       if (!ok) return;
     } else if (!confirm('매도사다리 연결을 해제하고 기본 익절(S1~S3)로 되돌릴까요?')) {
       return;
@@ -322,6 +372,7 @@ class SellPlanner {
         body: JSON.stringify({
           enabled,
           arm_pct: enabled ? Math.max(0, Number(this.plan.armPct) || 0) : 0,
+          stop_loss_price: enabled ? Math.max(0, Math.round(Number(this.plan.stopLossPrice) || 0)) : 0,
           levels,
         }),
       });
@@ -391,6 +442,7 @@ class SellPlanner {
       .map(([k, v]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${v}</option>`).join('');
     const cls = (v) => (v == null ? '' : v > 0 ? 'up' : v < 0 ? 'down' : '');
     const priceMode = p.mode !== 'ma';
+    const stopLoss = this.stopLossEstimate(r);
 
     const condCell = (row, i) => (row.lv.type === 'ma'
       ? `<select class="cob-split-in" data-level="${i}" data-key="ma">${opt(SELL_MAS, row.lv.ma)}</select>
@@ -422,6 +474,8 @@ class SellPlanner {
         <label>방식<select data-field="mode">${opt(SELL_MODES, p.mode)}</select></label>
         <label>보유수량<input data-field="qty" value="${p.qty ? splitFmt(p.qty) : ''}" placeholder="${splitFmt(r.qty)}" inputmode="numeric"></label>
         <label>평단<input data-field="avg" value="${p.avg ? splitFmt(p.avg) : ''}" placeholder="${splitFmt(r.avg)}" inputmode="numeric"></label>
+        <label>손절가<input data-field="stopLossPrice" type="number" min="0" step="1" value="${p.stopLossPrice ? p.stopLossPrice : ''}" placeholder="선택"></label>
+        <label>손절률(평단 대비 %)<input data-field="stopLossRate" type="number" min="0" max="99" step="0.1" value="${stopLoss.rate == null ? (p.stopLossInitialized ? '' : SELL_DEFAULT_STOP_LOSS_RATE) : stopLoss.rate.toFixed(2)}" placeholder="${r.avg > 0 ? '선택' : '평단 필요'}" title="기본 손절 기준 -15%. 하락률 크기를 입력하면 손절가를 계산합니다"${r.avg > 0 ? '' : ' disabled'}></label>
         <label>익절무장%<input data-field="armPct" type="number" min="0" max="100" step="0.5" value="${p.armPct ?? 15}" title="이탈 차수만 적용. 0=끔"></label>
         <label>분할<input data-field="count" type="number" min="1" max="${priceMode ? 10 : 4}" value="${p.count}"></label>
         ${priceMode ? `
@@ -447,8 +501,24 @@ class SellPlanner {
         <span>매도 <b>${splitFmt(r.totalQty)}</b>/${splitFmt(r.qty)}주 · <b>${splitFmt(r.proceeds)}</b>원</span>
         <span>평단 <b class="avg">${splitFmt(r.avg)}</b></span>
         <span>예상 실현손익 <b class="${cls(r.pnl)}">${r.totalQty ? `${splitFmt(r.pnl)}원 (${splitPct(r.pnlRate)})` : '-'}</b></span>
+        <span>손절 예상손실 <b class="${stopLoss.className}">${stopLoss.text}</b></span>
         <span class="dim">도달≥ / 이탈&lt; · 상회 후·하회 후=활성 뒤 반대편 확인 · 익절무장%=이탈만</span>
       </div>`;
+  }
+
+  stopLossEstimate(holding) {
+    const stop = Math.max(0, Number(this.plan.stopLossPrice) || 0);
+    if (!stop) return { text: '미설정', className: 'dim', rate: null };
+    if (!(holding.avg > 0)) return { text: '평단 확인 불가', className: 'dim', rate: null };
+    if (stop >= holding.avg) return { text: '손절가는 평단 미만으로 입력하세요', className: 'down', rate: null };
+    const perShare = holding.avg - stop;
+    const amount = perShare * holding.qty;
+    const rate = (perShare / holding.avg) * 100;
+    return {
+      text: `약 ${splitFmt(amount)}원 손실 (-${rate.toFixed(2)}%) · ${splitFmt(perShare)}원/주`,
+      className: 'down',
+      rate,
+    };
   }
 
   /* ---------- 차트 라인 ---------- */
@@ -488,6 +558,17 @@ class SellPlanner {
     if (!s || !this.open) return;
     const LS = LightweightCharts.LineStyle;
     const r = this.compute();
+    const stopLossPrice = Math.max(0, Number(this.plan.stopLossPrice) || 0);
+    if (stopLossPrice > 0) {
+      this.lines.push(s.createPriceLine({
+        price: stopLossPrice,
+        color: SELL_STOP_COLOR,
+        lineWidth: 1,
+        lineStyle: LS.Dotted,
+        axisLabelVisible: false,
+      }));
+      this.addTag(stopLossPrice, `손절가 · ${splitFmt(stopLossPrice)}`, SELL_STOP_COLOR);
+    }
     r.rows.forEach((row, i) => {
       if (!row.price) return;
       const isMa = row.lv.type === 'ma';

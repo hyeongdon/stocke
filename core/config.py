@@ -154,6 +154,8 @@ class Config:
 
     # 공공데이터포털 (관세청 수출입 OpenAPI)
     DATA_GO_KR_SERVICE_KEY = _env("DATA_GO_KR_SERVICE_KEY", "")
+    # FRED API (시장지수)
+    FRED_API_KEY = _env("FRED_API_KEY", "")
 
     # 서버 설정
     HOST = _env("HOST", "0.0.0.0")

@@ -52,11 +52,49 @@ def test_normalize_side_arm_and_arm_pct():
     assert sl["levels"][1]["side"] == "break" and sl["levels"][1]["arm"] == "none"
 
 
+def test_normalize_stop_loss_price():
+    sl = normalize_sell_ladder({
+        "enabled": True, "stop_loss_price": 9500, "levels": LEVELS,
+    })
+    assert sl["stop_loss_price"] == 9500
+    assert normalize_sell_ladder({
+        "enabled": True, "stop_loss_price": "invalid", "levels": LEVELS,
+    })["stop_loss_price"] == 0
+    assert normalize_sell_ladder({
+        "enabled": True, "stop_loss_price": float("inf"), "levels": LEVELS,
+    })["stop_loss_price"] == 0
+
+
 def test_price_levels_fire_without_arming():
     ex = evaluate_exit(_plan(LEVELS), price=11500, avg=10000, hold=100, ma={"ma20": 9000})
     assert ex["sells"] == [{"rule": "L1:P11000", "qty": 30}]
     assert ex["base_qty"] == 100
     assert ex["flags"] == {"L1:P11000": True}
+
+
+def test_stop_loss_sells_all_remaining_without_profit_arming_or_grace():
+    levels = [{"type": "price", "price": 11000, "pct": 100}]
+    plan = _plan(
+        levels,
+        sell_ladder={"enabled": True, "arm_pct": 15, "stop_loss_price": 9500, "levels": levels},
+        base_qty=75,
+    )
+    ex = evaluate_sell_ladder(plan, price=9400, hold=75, ma={}, avg=10000, price_only=True)
+    assert ex["sells"] == [{"rule": "SL:P9500", "qty": 75}]
+    assert ex["flags"]["SL:P9500"] is True
+    assert not is_take_profit(["SL:P9500"])
+    assert sell_rule_label("SL:P9500") == "손절가 9,500원 이탈"
+    assert sell_reason_code("SL:P9500") == "LADDER_STOP_LOSS"
+
+
+def test_stop_loss_requires_valid_below_average_price_and_threshold_hit():
+    levels = [{"type": "price", "price": 11000, "pct": 100}]
+    plan = _plan(levels, sell_ladder={
+        "enabled": True, "stop_loss_price": 9500, "levels": levels,
+    })
+    assert evaluate_sell_ladder(plan, price=9600, hold=100, ma={}, avg=10000)["sells"] == []
+    assert evaluate_sell_ladder(plan, price=9400, hold=100, ma={}, avg=9000)["sells"] == []
+    assert evaluate_sell_ladder(plan, price=9400, hold=100, ma={}, avg=0)["sells"] == []
 
 
 def test_ma_level_breakdown_and_price_only_skips_ma():

@@ -17,6 +17,7 @@
   const CHART_MAS = [5, 10, 20, 60];
   const SELL_PRICE_COLOR = '#ec4899';
   const SELL_MA_LINE = '#06b6d4';
+  const STOP_LOSS_COLOR = '#ef4444';
   const AVG_COLOR = '#f59e0b';
 
   const state = {
@@ -84,6 +85,7 @@
     return {
       enabled: on,
       arm_pct: on ? (Number(sl.arm_pct) || 0) : 15,
+      stop_loss_price: on ? (Number(sl.stop_loss_price) || 0) : 0,
       levels: on ? cloneLevels(sl.levels) : [],
     };
   }
@@ -99,6 +101,21 @@
   }
   function pctSum(levels) {
     return Math.round((levels || []).reduce((a, lv) => a + (Number(lv.pct) || 0), 0) * 100) / 100;
+  }
+  function stopLossPreviewText(p, stopLossPrice) {
+    const avg = Number(p && p.avg) || 0;
+    const hold = Number(p && p.hold) || 0;
+    if (!(stopLossPrice > 0)) return '손절가를 입력하면 예상 손실을 계산합니다.';
+    if (!(avg > 0)) return '평단이 없어 손실액을 계산할 수 없습니다.';
+    if (stopLossPrice >= avg) return '평단보다 낮은 가격을 입력해야 손절 조건으로 동작합니다.';
+    const perShare = avg - stopLossPrice;
+    const rate = ((stopLossPrice / avg) - 1) * 100;
+    const total = hold > 0 ? ' · 보유 ' + fmt(hold) + '주 전량 기준 약 ' + fmt(perShare * hold) + '원' : '';
+    return '주당 약 ' + fmt(perShare) + '원 손실 (' + rate.toFixed(2) + '%)' + total + ' · 수수료·세금 제외';
+  }
+  function updateStopLossPreview(p) {
+    const preview = $('slStopPreview');
+    if (preview) preview.textContent = stopLossPreviewText(p, Number((state.draft || {}).stop_loss_price) || 0);
   }
   function defaultPriceLevels(p) {
     const base = Number(p.avg) || Number(p.price) || 0;
@@ -197,7 +214,7 @@
     }
     return Number(lv.price) || 0;
   }
-  function chartSvg(p, levels) {
+  function chartSvg(p, levels, stopLossPrice) {
     const ch = (p.market || {}).chart;
     if (!ch || !ch.close || ch.close.length < 2) return '<div class="hint">차트 데이터 없음</div>';
     const len = Math.min(CHART_LEN, ch.close.length);
@@ -215,6 +232,7 @@
       return { i, lv, price };
     }).filter((t) => t.price > 0);
     const all = prices.concat(targets.map((t) => t.price));
+    if (stopLossPrice > 0) all.push(stopLossPrice);
     if (p.avg && p.hold) all.push(p.avg);
     const lo = Math.min.apply(null, all) * 0.98;
     const hi = Math.max.apply(null, all) * 1.02;
@@ -229,6 +247,9 @@
       return t;
     };
     let svg = '<svg class="ld-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">';
+    if (stopLossPrice > 0) {
+      svg += hline(stopLossPrice, STOP_LOSS_COLOR, '2 3', '손절가 ' + fmt(stopLossPrice), true);
+    }
     targets.forEach((t) => {
       const isMa = t.lv.type === 'ma';
       const color = isMa ? SELL_MA_LINE : SELL_PRICE_COLOR;
@@ -258,6 +279,21 @@
       if (label) svg += '<text x="' + tickX + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(label) + '</text>';
     });
     return svg + '</svg>';
+  }
+  function chartHtml(p, levels, stopLossPrice) {
+    return '<div class="sl-chart-wrap">' + chartSvg(p, levels, stopLossPrice)
+      + '<div class="sl-chart-legend">'
+      + '<span style="color:var(--text)">종가</span>'
+      + '<span style="color:' + MA_COLORS[5] + '">5일선</span>'
+      + '<span style="color:' + MA_COLORS[10] + '">10일선</span>'
+      + '<span style="color:' + MA_COLORS[20] + '"><b>20일선</b></span>'
+      + '<span style="color:' + MA_COLORS[60] + '"><b>60일선</b></span>'
+      + '<span style="color:' + AVG_COLOR + '">평단</span>'
+      + '<span style="color:' + SELL_PRICE_COLOR + '">가격</span>'
+      + '<span style="color:' + SELL_MA_LINE + '">이평</span>'
+      + '<span style="color:' + STOP_LOSS_COLOR + '">손절가</span>'
+      + '<span>· 최근 ' + CHART_LEN + '거래일</span>'
+      + '</div></div>';
   }
 
   function renderList() {
@@ -447,6 +483,11 @@
       + '<span class="hint">평단 ' + (p.avg ? fmt(p.avg) : '—') + ' · 현재가 ' + fmt(p.price) + (p.hold ? (' · 보유 ' + fmt(p.hold) + '주') : '')
       + (p.peak_pnl_pct != null ? (' · 최고 ' + Number(p.peak_pnl_pct).toFixed(1) + '%') : '') + '</span>'
       + '</div>'
+      + '<div class="sl-stop-loss">'
+      + '<label for="slStopPrice">손절가 <input id="slStopPrice" type="number" min="0" step="1" inputmode="numeric" value="' + (d.stop_loss_price || '') + '"><span class="sl-unit">원</span></label>'
+      + '<span class="hint">장중 가격 감시에서 손절가 이하 확인 시 잔량 전량 매도 (익절 유예 없음)</span>'
+      + '<div class="sl-stop-preview" id="slStopPreview"></div>'
+      + '</div>'
       + '<div class="sl-tools">'
       + '<button type="button" class="btn sm" data-tool="add-price">+ 가격 차수</button>'
       + '<button type="button" class="btn sm" data-tool="add-ma">+ MA 차수</button>'
@@ -460,18 +501,7 @@
       + '<span>비중 합계 <b class="' + (sumOk ? 'ok' : 'bad') + '">' + sum + '%</b>' + (sumOk ? '' : ' (100% 필요)') + '</span>'
       + '<span class="hint">' + esc(summarize({ enabled: true, arm_pct: armPct, levels: d.levels })) + '</span>'
       + '</div>'
-      + '<div class="sl-chart-wrap">' + chartSvg(p, d.levels)
-      + '<div class="sl-chart-legend">'
-      + '<span style="color:var(--text)">종가</span>'
-      + '<span style="color:' + MA_COLORS[5] + '">5일선</span>'
-      + '<span style="color:' + MA_COLORS[10] + '">10일선</span>'
-      + '<span style="color:' + MA_COLORS[20] + '"><b>20일선</b></span>'
-      + '<span style="color:' + MA_COLORS[60] + '"><b>60일선</b></span>'
-      + '<span style="color:' + AVG_COLOR + '">평단</span>'
-      + '<span style="color:' + SELL_PRICE_COLOR + '">가격</span>'
-      + '<span style="color:' + SELL_MA_LINE + '">이평</span>'
-      + '<span>· 최근 ' + CHART_LEN + '거래일</span>'
-      + '</div></div>'
+      + chartHtml(p, d.levels, Number(d.stop_loss_price) || 0)
       + '</div>';
 
     $('slEnabled').onchange = () => {
@@ -485,6 +515,18 @@
         d.arm_pct = Math.max(0, Number(armEl.value) || 0);
       };
     }
+    const stopEl = $('slStopPrice');
+    if (stopEl) {
+      stopEl.onchange = stopEl.oninput = () => {
+        readLevelInputs();
+        updateStopLossPreview(p);
+        const chartWrap = document.querySelector('.sl-chart-wrap');
+        if (chartWrap) {
+          chartWrap.outerHTML = chartHtml(p, d.levels, Number(d.stop_loss_price) || 0);
+        }
+      };
+    }
+    updateStopLossPreview(p);
   }
 
   function readLevelInputs() {
@@ -492,6 +534,8 @@
     if (!d || !d.enabled) return;
     const armEl = $('slArmPct');
     if (armEl) d.arm_pct = Math.max(0, Number(armEl.value) || 0);
+    const stopEl = $('slStopPrice');
+    if (stopEl) d.stop_loss_price = Math.max(0, Math.round(Number(stopEl.value) || 0));
     document.querySelectorAll('.sl-levels [data-i][data-k]').forEach((el) => {
       const i = Number(el.dataset.i);
       const k = el.dataset.k;
@@ -561,9 +605,15 @@
       if (!levels.length) return toast('유효한 매도 차수가 없습니다 (가격/이평 + 비중%)', 'err');
       const sum = pctSum(levels);
       if (Math.abs(sum - 100) >= 0.5) return toast('비중 합계가 100%여야 합니다 (현재 ' + sum + '%)', 'err');
+      const stopLossPrice = Math.max(0, Math.round(Number(d.stop_loss_price) || 0));
+      if (stopLossPrice > 0 && p.avg && stopLossPrice >= Number(p.avg)) {
+        return toast('손절가는 평단보다 낮게 입력하세요', 'err');
+      }
       levels[levels.length - 1].pct = Math.round((100 - levels.slice(0, -1).reduce((a, l) => a + l.pct, 0)) * 100) / 100;
       const armPct = Math.max(0, Number(d.arm_pct) || 0);
       const desc = (armPct ? ('익절 무장 +' + armPct + '% (이탈 차수)\n') : '')
+        + (stopLossPrice ? ('손절가 ' + fmt(stopLossPrice) + '원 이하 확인 시 잔량 전량 매도\n'
+          + stopLossPreviewText(p, stopLossPrice) + '\n') : '')
         + levels.map((lv, i) =>
           (i + 1) + '차 ' + (lv.type === 'ma'
             ? ('MA' + lv.ma + (lv.offset ? (' ' + (lv.offset > 0 ? '+' : '') + lv.offset + '%') : ''))
@@ -573,7 +623,7 @@
           + ' → ' + lv.pct + '%'
         ).join('\n');
       if (!confirm((p.name || p.code) + ' 매도사다리를 저장합니다.\n\n' + desc + '\n\n실제 매도 주문에 사용됩니다. 진행할까요?')) return;
-      payload = { enabled: true, arm_pct: armPct, levels };
+      payload = { enabled: true, arm_pct: armPct, stop_loss_price: stopLossPrice, levels };
     }
     state.busy = true;
     renderDetail();

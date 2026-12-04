@@ -22,6 +22,7 @@ from utils.market_indices import (
     _fetch_investor_daily,
     _fetch_investor_intraday,
     _fetch_investor_trend,
+    _fetch_high_yield_spread,
     _fetch_oils,
     _fetch_vix,
     _fetch_vkospi,
@@ -647,6 +648,61 @@ class VixIndexTests(unittest.TestCase):
         self.assertAlmostEqual(row["change_pct"], -2.10)
         self.assertAlmostEqual(row["open"], 18.43)
 
+    @mock.patch("utils.market_indices.Config.FRED_API_KEY", "test-fred-api-key")
+    @mock.patch("utils.market_indices.requests.get")
+    def test_fetch_high_yield_spread_uses_latest_nonmissing_observations(self, mock_get):
+        resp = mock.Mock()
+        resp.raise_for_status = mock.Mock()
+        resp.json = mock.Mock(return_value={
+            "observations": [
+                {"date": "2026-08-13", "value": "3.21"},
+                {"date": "2026-08-14", "value": "."},
+                {"date": "2026-08-17", "value": "3.28"},
+            ]
+        })
+        mock_get.return_value = resp
+
+        row = _fetch_high_yield_spread()
+
+        self.assertEqual(mock_get.call_args.args[0], market_indices_mod.FRED_OBSERVATIONS_URL)
+        self.assertEqual(mock_get.call_args.kwargs["params"]["api_key"], "test-fred-api-key")
+        self.assertEqual(mock_get.call_args.kwargs["params"]["series_id"], "BAMLH0A0HYM2")
+        self.assertEqual(row["key"], "hy-oas")
+        self.assertEqual(row["label"], "하이일드 스프레드")
+        self.assertAlmostEqual(row["value"], 3.28)
+        self.assertAlmostEqual(row["change"], 0.07)
+        self.assertEqual(row["direction"], "up")
+        self.assertEqual(row["unit"], "%")
+        self.assertEqual(row["as_of"], "2026-08-17")
+
+    def test_fetch_high_yield_spread_requires_api_key(self):
+        with mock.patch("utils.market_indices.Config.FRED_API_KEY", ""):
+            with self.assertRaisesRegex(RuntimeError, "FRED_API_KEY is not configured"):
+                _fetch_high_yield_spread()
+
+    @mock.patch("utils.market_indices.Config.FRED_API_KEY", "test-fred-api-key")
+    @mock.patch("utils.market_indices.requests.get")
+    def test_fetch_high_yield_spread_reports_http_status_without_key(self, mock_get):
+        response = mock.Mock()
+        http_error = market_indices_mod.requests.exceptions.HTTPError()
+        http_error.response = mock.Mock(status_code=400)
+        response.raise_for_status.side_effect = http_error
+        mock_get.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "FRED API returned HTTP 400") as caught:
+            _fetch_high_yield_spread()
+        self.assertNotIn("test-fred-api-key", str(caught.exception))
+
+    @mock.patch("utils.market_indices.Config.FRED_API_KEY", "test-fred-api-key")
+    @mock.patch(
+        "utils.market_indices.requests.get",
+        side_effect=market_indices_mod.requests.exceptions.ReadTimeout("secret query"),
+    )
+    def test_fetch_high_yield_spread_does_not_expose_api_key_in_errors(self, _mock_get):
+        with self.assertRaisesRegex(RuntimeError, "FRED API request failed \\(ReadTimeout\\)") as caught:
+            _fetch_high_yield_spread()
+        self.assertNotIn("test-fred-api-key", str(caught.exception))
+
     @mock.patch("utils.market_indices.requests.get")
     def test_fetch_vkospi_signs_a_drop(self, mock_get):
         payload = {
@@ -675,14 +731,19 @@ class VixIndexTests(unittest.TestCase):
 
     @mock.patch("utils.market_indices.kst_today")
     @mock.patch("utils.market_indices.requests.get")
+    @mock.patch("utils.market_indices.Config.FRED_API_KEY", "test-fred-api-key")
     def test_live_orders_vix_before_kospi(self, mock_get, mock_today):
-        mock_today.return_value = mock.Mock(isoformat=lambda: "2026-08-18")
+        mock_today.return_value = datetime(2026, 8, 18).date()
 
         def _resp(url, **kwargs):
             r = mock.Mock()
             r.raise_for_status = mock.Mock()
             if ".VIX" in url:
                 r.json = mock.Mock(return_value=VIX_BASIC)
+            elif "api.stlouisfed.org/fred/series/observations" in url:
+                r.json = mock.Mock(return_value={
+                    "observations": [{"date": "2026-08-17", "value": "3.28"}]
+                })
             elif "O2901P" in url:
                 r.json = mock.Mock(return_value=VKOSPI_LIVE)
             elif ".IXIC" in url:
@@ -702,6 +763,16 @@ class VixIndexTests(unittest.TestCase):
                     "fluctuationsRatio": "-1.09",
                     "compareToPreviousPrice": {"code": "5", "name": "FALLING"},
                 })
+            elif "query1.finance.yahoo.com" in url:
+                r.json = mock.Mock(return_value={"chart": {"result": [{
+                    "meta": {
+                        "regularMarketPrice": 5000,
+                        "previousClose": 4990,
+                        "regularMarketDayOpen": 4995,
+                        "regularMarketDayHigh": 5010,
+                        "regularMarketDayLow": 4980,
+                    }
+                }]}})
             elif "api/realtime" in url:
                 code = url.rsplit(":", 1)[-1]
                 r.json = mock.Mock(return_value=_poll_payload(code))
@@ -716,7 +787,10 @@ class VixIndexTests(unittest.TestCase):
         keys = [row["key"] for row in payload["indices"]]
         self.assertEqual(
             keys,
-            ["vix", "vkospi", "kospi", "kosdaq", "fut", "nasdaq", "dow", "wti", "brent", "dubai"],
+            [
+                "vix", "hy-oas", "vkospi", "kospi", "kosdaq", "fut", "nasdaq", "dow",
+                "sp500-fut", "nasdaq-fut", "dow-fut", "wti", "brent", "dubai",
+            ],
         )
         vix = next(row for row in payload["indices"] if row["key"] == "vix")
         self.assertAlmostEqual(vix["value"], 18.13)
@@ -742,6 +816,11 @@ class VixIndexTests(unittest.TestCase):
         self.assertEqual(dow["label"], "다우")
         self.assertAlmostEqual(dow["value"], 51770.31)
         self.assertAlmostEqual(dow["change"], -572.25)
+        sp500_future = next(row for row in payload["indices"] if row["key"] == "sp500-fut")
+        self.assertEqual(sp500_future["label"], "S&P500 선물")
+        self.assertAlmostEqual(sp500_future["value"], 5000)
+        self.assertAlmostEqual(sp500_future["change"], 10)
+        self.assertAlmostEqual(sp500_future["change_pct"], 0.2)
         wti = next(row for row in payload["indices"] if row["key"] == "wti")
         self.assertEqual(wti["label"], "WTI")
         self.assertAlmostEqual(wti["value"], 83.98)
@@ -756,6 +835,26 @@ class VixIndexTests(unittest.TestCase):
         self.assertEqual(dubai["direction"], "down")
         self.assertAlmostEqual(dubai["change"], -0.08)
         self.assertAlmostEqual(dubai["change_pct"], -0.09)
+
+    @mock.patch("utils.market_indices.requests.get")
+    def test_fetch_us_future_uses_chart_previous_close_fallback(self, mock_get):
+        response = mock.Mock()
+        response.raise_for_status = mock.Mock()
+        response.json = mock.Mock(return_value={"chart": {"result": [{
+            "meta": {
+                "regularMarketPrice": 19950.5,
+                "chartPreviousClose": 20000,
+                "regularMarketDayHigh": 20100,
+            }
+        }]}})
+        mock_get.return_value = response
+
+        row = market_indices_mod._fetch_us_future("NQ=F", "nasdaq-fut", "나스닥 선물")
+
+        self.assertEqual(row["direction"], "down")
+        self.assertAlmostEqual(row["change"], -49.5)
+        self.assertAlmostEqual(row["change_pct"], -0.25)
+        self.assertAlmostEqual(row["high"], 20100)
 
     @mock.patch("utils.market_indices.kst_today")
     @mock.patch("utils.market_indices.requests.get")

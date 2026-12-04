@@ -3033,6 +3033,26 @@ async def get_fundamental_company_profile(stock_code: str):
         raise HTTPException(status_code=500, detail="회사 개요 조회 실패")
 
 
+@app.get("/fundamentals/{stock_code}/research-reports")
+async def get_fundamental_research_reports(stock_code: str):
+    """네이버 종목 리서치 보고서 링크 (최근 1년, 온디맨드)."""
+    try:
+        from utils.naver_research_reports import (
+            NaverResearchError,
+            fetch_research_reports,
+        )
+
+        return await asyncio.to_thread(fetch_research_reports, stock_code)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except NaverResearchError as e:
+        logger.warning(f"네이버 리서치 조회 실패 ({stock_code}): {e}")
+        raise HTTPException(status_code=502, detail="네이버 리서치 자료 조회 실패")
+    except Exception as e:
+        logger.error(f"네이버 리서치 조회 오류 ({stock_code}): {e}")
+        raise HTTPException(status_code=500, detail="네이버 리서치 조회 실패")
+
+
 @app.get("/fundamentals/{stock_code}/drawings")
 def get_chart_drawings(stock_code: str, db: Session = Depends(get_db)):
     code = stock_code.strip().upper()
@@ -3908,6 +3928,13 @@ class HsIndustryMapBulkRequest(BaseModel):
     overwrite: bool = False
 
 
+class TradeRepresentativeStockRequest(BaseModel):
+    grain: str = Field(min_length=1, max_length=10)
+    grain_key: str = Field(min_length=1, max_length=80)
+    stock_code: str = Field(min_length=1, max_length=20)
+    stock_name: str = Field(min_length=1, max_length=100)
+
+
 @app.get("/indicators/trade/hs-industry-map")
 def indicators_hs_industry_map(grain: str = "hs10", db: Session = Depends(get_db)):
     """HS→업종 수동 매핑 입력 화면용 목록 (grain=hs|hs6|hs10, 최근 12개월 수출액 순)."""
@@ -3960,6 +3987,78 @@ def indicators_hs_industry_map_bulk(body: HsIndustryMapBulkRequest, db: Session 
         db.rollback()
         logger.error(f"hs-industry-map 일괄 저장 오류: {e}")
         raise HTTPException(status_code=500, detail="HS 업종 매핑 일괄 저장 실패")
+
+
+@app.get("/indicators/trade/representative-stock")
+def indicators_trade_representative_stock(
+    grain: str,
+    grain_key: str,
+    db: Session = Depends(get_db),
+):
+    from utils.trade_representative_stock_store import get_mapping
+
+    try:
+        return {"success": True, "item": get_mapping(db, grain, grain_key)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"대표종목 매핑 조회 오류: {e}")
+        raise HTTPException(status_code=500, detail="대표종목 매핑 조회 실패")
+
+
+@app.put("/indicators/trade/representative-stock")
+def indicators_trade_representative_stock_save(
+    body: TradeRepresentativeStockRequest,
+    db: Session = Depends(get_db),
+):
+    from utils.trade_representative_stock_store import save_mapping
+
+    try:
+        item = save_mapping(db, body.grain, body.grain_key, body.stock_code, body.stock_name)
+        return {"success": True, "item": item}
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"대표종목 매핑 저장 오류: {e}")
+        raise HTTPException(status_code=500, detail="대표종목 매핑 저장 실패")
+
+
+@app.delete("/indicators/trade/representative-stock")
+def indicators_trade_representative_stock_delete(
+    grain: str,
+    grain_key: str,
+    db: Session = Depends(get_db),
+):
+    from utils.trade_representative_stock_store import delete_mapping
+
+    try:
+        deleted = delete_mapping(db, grain, grain_key)
+        return {"success": True, "deleted": deleted}
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        logger.error(f"대표종목 매핑 삭제 오류: {e}")
+        raise HTTPException(status_code=500, detail="대표종목 매핑 삭제 실패")
+
+
+@app.get("/indicators/trade/stock-monthly")
+async def indicators_trade_stock_monthly(stock_code: str, bars: int = 36):
+    """대표종목 그래프용 월봉 종가."""
+    code = str(stock_code or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(status_code=400, detail="종목코드는 숫자 6자리여야 합니다.")
+    try:
+        result = await get_fundamental_chart(code, interval="1MO", bars=bars)
+        return {"success": True, "stock_code": code, "bars": result.get("bars") or []}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"대표종목 월봉 조회 오류 ({code}): {e}")
+        raise HTTPException(status_code=500, detail="대표종목 월봉 조회 실패")
 
 
 @app.get("/indicators/market-funds")
@@ -7566,6 +7665,7 @@ class LadderDecideRequest(BaseModel):
 class LadderSellLadderRequest(BaseModel):
     enabled: bool = True
     arm_pct: float = 0
+    stop_loss_price: int = 0
     levels: List[Dict[str, Any]] = []
 
 

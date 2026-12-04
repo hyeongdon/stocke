@@ -960,3 +960,5 @@
 .cob-sell-card td.cond { text-align: left; }
 .cob-sell-card td.cond select.cob-split-in { width: 72px; text-align: left; margin-right: 4px; }
 .cob-sell-card .cob-split-form input[data-field="firstPct"] { width: 70px; }
+.cob-sell-card .down { color: #3b82f6; }
+.cob-sell-card .dim { color: var(--muted); font-size: 11px; }

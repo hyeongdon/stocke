@@ -23,6 +23,20 @@
   background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text);
   border-radius: 6px; padding: 5px 7px; font-size: 12px;
 }
+.sl-stop-loss {
+  display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+  padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px;
+}
+.sl-stop-loss label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 700; color: var(--down, #f87171);
+}
+.sl-stop-loss input {
+  width: 100px; text-align: right;
+  background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text);
+  border-radius: 6px; padding: 5px 7px; font-size: 12px;
+}
+.sl-stop-preview { flex-basis: 100%; font-size: 12px; color: var(--text-secondary); }
 .sl-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .sl-tools .hint { margin-left: 2px; }
 .sl-levels-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -169,6 +183,9 @@
   .sl-levels-wrap { overflow: visible; }
   .sl-arm-pct { width: 100%; }
   .sl-arm-pct input { font-size: 16px; padding: 8px 9px; min-height: 40px; }
+  .sl-stop-loss { align-items: flex-start; }
+  .sl-stop-loss label { width: 100%; }
+  .sl-stop-loss input { flex: 1; font-size: 16px; padding: 8px 9px; min-height: 40px; }
   .ld-detail-actions { justify-content: flex-start; width: 100%; }
   .ld-detail-actions .btn.sm { flex: 1 1 auto; min-height: 34px; }
   .ld-chart { height: 180px; max-width: 100%; }

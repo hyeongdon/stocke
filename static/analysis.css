@@ -55,6 +55,16 @@ html.mode-real {
   gap: 8px;
   flex-wrap: wrap;
 }
+.analysis-stock-tools {
+  flex: 1 1 100%;
+  width: 100%;
+}
+.analysis-stock-search {
+  flex: 0 1 260px;
+}
+.analysis-stock-search .analysis-search {
+  width: 100%;
+}
 
 .analysis-search {
   width: 180px;
@@ -176,6 +186,32 @@ html.mode-real {
   margin: 0 0 12px;
   background: var(--bg-elevated);
 }
+.analysis-research-list {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.analysis-research-list li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.analysis-research-list a {
+  color: var(--accent-bright);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.analysis-research-list a:hover { text-decoration: underline; }
+.analysis-research-meta,
+.analysis-research-count {
+  color: var(--muted);
+  font-size: 10px;
+}
+.analysis-research-count { margin-top: 4px; }
 .analysis-detail-themes {
   display: none;
   align-items: center;

@@ -429,10 +429,11 @@ function renderMarketIndexItem(it, filterDate) {
   if (it.closed) {
     return `<span class="market-index-item market-index-card closed"><span class="mi-label">${esc(it.label)}</span><span class="mi-value">휴장</span></span>`;
   }
+  const isSpread = String((it && it.key) || '').toLowerCase() === 'hy-oas';
   const movement = Number(it.change_pct ?? it.change);
   const dir = movement > 0 ? 'up' : (movement < 0 ? 'down' : 'flat');
   const deltaParts = [];
-  if (it.change != null) deltaParts.push(fmtIndexDelta(it.change));
+  if (it.change != null) deltaParts.push(`${fmtIndexDelta(it.change)}${isSpread ? '%p' : ''}`);
   if (it.change_pct != null) deltaParts.push(`(${fmtIndexPct(it.change_pct)})`);
   let label = it.label || '';
   if (it.session_date && filterDate && it.session_date !== filterDate) {
@@ -440,8 +441,8 @@ function renderMarketIndexItem(it, filterDate) {
     label = `${label} ${md}`;
   }
   const ohlc = it.open != null
-    ? `<div class="mi-ohlc"><span>시 ${fmtIndexValue(it.open)}</span><span>종 ${fmtIndexValue(it.value)}</span></div>`
-    : `<div class="mi-ohlc"><span>종 ${fmtIndexValue(it.value)}</span></div>`;
+    ? `<div class="mi-ohlc"><span>시 ${fmtIndexValue(it.open)}${isSpread ? '%' : ''}</span><span>종 ${fmtIndexValue(it.value)}${isSpread ? '%' : ''}</span></div>`
+    : `<div class="mi-ohlc"><span>종 ${fmtIndexValue(it.value)}${isSpread ? '%' : ''}</span></div>`;
   const hiLo = (it.high != null && it.low != null)
     ? `<div class="mi-hl">고 ${fmtIndexValue(it.high)} · 저 ${fmtIndexValue(it.low)}</div>`
     : '';
@@ -462,9 +463,43 @@ function renderMarketIndexItem(it, filterDate) {
 }
 function fearMood(it) {
   const key = String((it && it.key) || '').toLowerCase();
-  if (key !== 'vix') return null;
   const n = Number(it && it.value);
   if (!Number.isFinite(n)) return null;
+  if (key === 'vkospi') {
+    const bands = [
+      { min: 0, max: 20, key: 'calm', label: '저변동', range: '20 미만', meaning: '장중 진폭이 작은 저변동 구간' },
+      { min: 20, max: 30, key: 'normal', label: '저진폭', range: '20~30', meaning: '저진폭 순항기(차분한 흐름)' },
+      { min: 30, max: 50, key: 'watch', label: '경계', range: '30~50', meaning: '경계 고조(역동적 장세)' },
+      { min: 50, max: 70, key: 'fear', label: '과열', range: '50~70', meaning: '과열·롤러코스터 구간(변동성 폭발)' },
+    ];
+    const hit = bands.find((b) => n >= b.min && n < b.max)
+      || (n >= 70 ? { key: 'panic', label: '초과열', range: '70 이상', meaning: '초과열 구간(극단적 수급 쏠림)' } : null);
+    if (!hit) return null;
+    const title = `한국 변동성지수(VKOSPI) ${fmtIndexValue(n)} · ${hit.meaning}(${hit.range}). ${hit.range === '20~30' ? '옵션 보험료가 저렴하고 장중 등락 폭이 작습니다.' : hit.range === '30~50' ? '상승·하락 공통으로 수급과 거래대금이 활발하고 추세 탄력이 강합니다.' : hit.range === '50~70' ? '매수·매도가 한쪽으로 쏠리며 하루에도 큰 폭의 급등락이 나타날 수 있습니다.' : hit.range === '70 이상' ? '사이드카 발동, 레버리지 청산 등 비정상적 수급 쏠림 가능성이 큰 구간입니다.' : '코스피200 옵션에 반영된 향후 30일 기대 변동성이 낮습니다.'}`;
+    return {
+      key: hit.key,
+      html: `<span class="mi-mood mi-mood-${hit.key}">${hit.label}</span>`,
+      title,
+    };
+  }
+  if (key === 'hy-oas') {
+    const bands = [
+      { max: 3, key: 'calm', label: '초안정', range: '3.0% 미만', meaning: '기업 자금 조달이 수월하고 유동성이 풍부하지만, 위험이 저평가될 수 있습니다.' },
+      { max: 4, key: 'normal', label: '안정', range: '3.0~4.0%', meaning: '부도 위험 우려가 낮고 위험자산 투자가 원활한 구간입니다.' },
+      { max: 5, key: 'watch', label: '경계', range: '4.0~5.0%', meaning: '장기 평균 부근으로 경기 둔화나 금리 부담에 대한 경계가 커집니다.' },
+      { max: 7, key: 'uneasy', label: '위험', range: '5.0~7.0%', meaning: '안전자산 선호가 강해지고 주식 조정·하락장과 겹치기 쉬운 구간입니다.' },
+    ];
+    const hit = bands.find((b) => n < b.max)
+      || { key: 'panic', label: '위기', range: '7.0% 이상', meaning: '기업 연쇄 부도와 금융 시스템 위기가 우려되는 구간입니다.' };
+    const date = it.as_of ? ` · 기준일 ${it.as_of}` : '';
+    const title = `미국 ICE BofA 하이일드 스프레드 ${fmtIndexValue(n)}% · ${hit.label}(${hit.range}). ${hit.meaning}${date}. 참고 사례: 2020년 코로나 약 10.8%, 2008년 금융위기 21.82%`;
+    return {
+      key: hit.key,
+      html: `<span class="mi-mood mi-mood-${hit.key}">${hit.label}</span>`,
+      title,
+    };
+  }
+  if (key !== 'vix') return null;
   const bands = [
     { max: 15, key: 'calm', label: '안정', range: '15 미만' },
     { max: 20, key: 'normal', label: '보통', range: '15~20' },
@@ -518,7 +553,7 @@ async function loadMarketIndices() {
   const dateParam = getDateFilterParam();
   const req = ++_indexReqSeq;
   if (!dateParam || dateParam === 'this_week') {
-    el.innerHTML = '<span class="market-index-skeleton">거래일(하루)을 고르면 VIX·VKOSPI·코스피·코스닥·나스닥·다우·국제유가가 표시됩니다</span>';
+    el.innerHTML = '<span class="market-index-skeleton">거래일(하루)을 고르면 VIX·VKOSPI·하이일드 스프레드·코스피·코스닥·나스닥·다우·국제유가가 표시됩니다</span>';
     return;
   }
   el.innerHTML = '<span class="market-index-skeleton">지수 불러오는 중…</span>';

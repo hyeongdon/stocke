@@ -18,12 +18,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from bs4 import BeautifulSoup
 
+from core.config import Config
 from utils.datetime_kst import as_kst, kst_now_iso, kst_today
 from utils.market_hours import is_krx_trading_day
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 POLL_URL = "https://polling.finance.naver.com/api/realtime?query=SERVICE_INDEX:{code}"
 INDEX_BASIC_URL = "https://api.stock.naver.com/index/{code}/basic"
+YAHOO_FUTURE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=1m"
 _WORLD_REUTERS = {
     "NAS@IXIC": (".IXIC", "nasdaq"),
     "DJI@DJI": (".DJI", "dow"),
@@ -36,6 +38,7 @@ WORLD_DAY_URL = (
     "https://finance.naver.com/world/worldDayListJson.naver?symbol={symbol}&fdtc=0&page={page}"
 )
 VIX_BASIC_URL = "https://api.stock.naver.com/index/.VIX/basic"
+FRED_OBSERVATIONS_URL = "https://api.stlouisfed.org/fred/series/observations"
 VIX_DAY_URL = (
     "https://api.stock.naver.com/chart/foreign/index/.VIX/day"
     "?startDateTime={start}000000&endDateTime={end}000000"
@@ -46,6 +49,11 @@ _OIL_SPECS = (
     ("CLcv1", "wti", "WTI"),
     ("LCOcv1", "brent", "브렌트유"),
     ("DCBc1", "dubai", "두바이유"),
+)
+_US_FUTURE_SPECS = (
+    ("ES=F", "sp500-fut", "S&P500 선물"),
+    ("NQ=F", "nasdaq-fut", "나스닥 선물"),
+    ("YM=F", "dow-fut", "다우존스 선물"),
 )
 INDEX_DAY_CHART_URL = (
     "https://api.stock.naver.com/chart/{market}/index/{code}/day"
@@ -578,6 +586,61 @@ def _fetch_vix() -> Dict[str, Any]:
     return _row_from_basic(resp.json(), "vix", "VIX")
 
 
+def _fetch_high_yield_spread() -> Dict[str, Any]:
+    """미국 ICE BofA 하이일드 채권 옵션조정 스프레드(FRED, 단위: %)."""
+    api_key = Config.FRED_API_KEY.strip()
+    if not api_key:
+        raise RuntimeError("FRED_API_KEY is not configured in .env")
+
+    start_date = (kst_today() - timedelta(days=30)).isoformat()
+    try:
+        resp = requests.get(
+            FRED_OBSERVATIONS_URL,
+            timeout=15,
+            headers=HEADERS,
+            params={
+                "series_id": "BAMLH0A0HYM2",
+                "api_key": api_key,
+                "file_type": "json",
+                "observation_start": start_date,
+            },
+        )
+        resp.raise_for_status()
+        payload = resp.json() or {}
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "unknown"
+        raise RuntimeError(f"FRED API returned HTTP {status}") from exc
+    except requests.RequestException as exc:
+        raise RuntimeError(f"FRED API request failed ({type(exc).__name__})") from exc
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("FRED API response is not a JSON object")
+    observations: List[Tuple[str, float]] = []
+    for row in payload.get("observations") or []:
+        if not isinstance(row, dict):
+            continue
+        value = _to_float(row.get("value"))
+        date = _parse_ymd(str(row.get("date") or ""))
+        if date and value is not None:
+            observations.append((date, value))
+    if not observations:
+        raise RuntimeError("high-yield spread observations empty")
+
+    date, value = observations[-1]
+    previous = observations[-2][1] if len(observations) > 1 else None
+    change = round(value - previous, 2) if previous is not None else None
+    return {
+        "key": "hy-oas",
+        "label": "하이일드 스프레드",
+        "value": round(value, 2),
+        "change": change,
+        "change_pct": None,
+        "direction": _direction_from_change(change),
+        "unit": "%",
+        "as_of": date,
+    }
+
+
 def _vkospi_direction(name: object) -> str:
     code = str(name or "").upper()
     if code in {"RISE", "UPPER_LIMIT"}:
@@ -636,6 +699,44 @@ def _fetch_world(symbol: str, label: str) -> Dict[str, Any]:
     resp = requests.get(INDEX_BASIC_URL.format(code=reuters), timeout=12, headers=HEADERS)
     resp.raise_for_status()
     return _row_from_basic(resp.json(), key, label)
+
+
+def _fetch_us_future(symbol: str, key: str, label: str) -> Dict[str, Any]:
+    """Yahoo Finance chart API에서 미국 지수 선물 시세를 가져온다."""
+    resp = requests.get(YAHOO_FUTURE_URL.format(symbol=symbol), timeout=12, headers=HEADERS)
+    resp.raise_for_status()
+    chart = (resp.json() or {}).get("chart") or {}
+    if chart.get("error"):
+        raise RuntimeError(f"{label} 조회 실패: {chart['error']}")
+    results = chart.get("result") or []
+    meta = results[0].get("meta") if results and isinstance(results[0], dict) else None
+    if not isinstance(meta, dict):
+        raise RuntimeError(f"{label} empty")
+
+    value = _to_float(meta.get("regularMarketPrice"))
+    previous = _to_float(meta.get("previousClose"))
+    if previous is None:
+        previous = _to_float(meta.get("chartPreviousClose"))
+    if value is None:
+        raise RuntimeError(f"{label} empty")
+
+    change = round(value - previous, 2) if previous is not None else None
+    pct = round(change / previous * 100.0, 2) if change is not None and previous else None
+    return {
+        "key": key,
+        "label": label,
+        "value": value,
+        "change": change,
+        "change_pct": pct,
+        "direction": (
+            "up" if change is not None and change > 0
+            else "down" if change is not None and change < 0
+            else "flat"
+        ),
+        "open": _to_float(meta.get("regularMarketDayOpen")),
+        "high": _to_float(meta.get("regularMarketDayHigh")),
+        "low": _to_float(meta.get("regularMarketDayLow")),
+    }
 
 
 def _ymd_from_local_traded(text: object) -> Optional[str]:
@@ -1043,6 +1144,7 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
 
     jobs = [
         ("VIX", _fetch_vix),
+        ("하이일드 스프레드", _fetch_high_yield_spread),
         ("VKOSPI", _fetch_vkospi),
         ("KOSPI", lambda: _fetch_domestic("KOSPI")),
         ("KOSDAQ", lambda: _fetch_domestic("KOSDAQ")),
@@ -1050,6 +1152,10 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
         ("나스닥", lambda: _fetch_world("NAS@IXIC", "나스닥")),
         ("다우", lambda: _fetch_world("DJI@DJI", "다우")),
     ]
+    jobs.extend(
+        (label, lambda symbol=symbol, key=key, label=label: _fetch_us_future(symbol, key, label))
+        for symbol, key, label in _US_FUTURE_SPECS
+    )
     with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(fn): ("one", name) for name, fn in jobs}
         futs[pool.submit(_fetch_oils)] = ("many", "국제유가")
@@ -1066,19 +1172,23 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
                 errors.append(f"{name}: {exc}")
     order = {
         "vix": 0,
-        "vkospi": 1,
-        "kospi": 2,
-        "kosdaq": 3,
-        "fut": 4,
-        "nasdaq": 5,
-        "나스닥": 5,
-        "dow": 6,
-        "다우": 6,
-        "wti": 7,
-        "brent": 8,
-        "dubai": 9,
-        "housing-national": 10,
-        "housing-seoul": 11,
+        "hy-oas": 1,
+        "vkospi": 2,
+        "kospi": 3,
+        "kosdaq": 4,
+        "fut": 5,
+        "nasdaq": 6,
+        "나스닥": 6,
+        "dow": 7,
+        "다우": 7,
+        "sp500-fut": 8,
+        "nasdaq-fut": 9,
+        "dow-fut": 10,
+        "wti": 11,
+        "brent": 12,
+        "dubai": 13,
+        "housing-national": 14,
+        "housing-seoul": 15,
     }
     indices.sort(key=lambda row: order.get(str(row.get("key") or row.get("label") or ""), 99))
 

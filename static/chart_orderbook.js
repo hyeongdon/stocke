@@ -1931,6 +1931,15 @@ function setIntervalActive(interval) {
   });
 }
 
+function setMaDefaults(interval) {
+  const monthly = interval === '1MO';
+  document.querySelectorAll('.cob-ma input[data-ma]').forEach((input) => {
+    input.checked = input.dataset.ma === 'ma60'
+      || (!monthly && (input.dataset.ma === 'ma5' || input.dataset.ma === 'ma20'));
+  });
+  state.panels.forEach((p) => p.applyMaVisibility());
+}
+
 function setActivePanel(idx) {
   const next = Math.max(0, Math.min(idx, state.layout - 1));
   const changed = next !== state.activeIdx;
@@ -1939,6 +1948,7 @@ function setActivePanel(idx) {
     p.root.classList.toggle('active', p.idx === next);
   });
   setIntervalActive(activePanel().interval);
+  setMaDefaults(activePanel().interval);
   syncSearchBox();
   if (changed) {
     renderFavorites();
@@ -2235,6 +2245,7 @@ function bindEvents() {
       if (!iv || iv === p.interval) return;
       p.interval = iv;
       setIntervalActive(iv);
+      setMaDefaults(iv);
       persistPanels();
       if (p.code) p.load(p.code, { quiet: true });
     });

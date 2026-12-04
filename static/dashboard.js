@@ -112,9 +112,43 @@ function renderMarketIndexMiniChart(it) {
 }
 function fearMood(it) {
   const key = String((it && it.key) || '').toLowerCase();
-  if (key !== 'vix') return null;
   const n = Number(it && it.value);
   if (!Number.isFinite(n)) return null;
+  if (key === 'vkospi') {
+    const bands = [
+      { min: 0, max: 20, key: 'calm', label: '저변동', range: '20 미만', meaning: '장중 진폭이 작은 저변동 구간' },
+      { min: 20, max: 30, key: 'normal', label: '저진폭', range: '20~30', meaning: '저진폭 순항기(차분한 흐름)' },
+      { min: 30, max: 50, key: 'watch', label: '경계', range: '30~50', meaning: '경계 고조(역동적 장세)' },
+      { min: 50, max: 70, key: 'fear', label: '과열', range: '50~70', meaning: '과열·롤러코스터 구간(변동성 폭발)' },
+    ];
+    const hit = bands.find((b) => n >= b.min && n < b.max)
+      || (n >= 70 ? { key: 'panic', label: '초과열', range: '70 이상', meaning: '초과열 구간(극단적 수급 쏠림)' } : null);
+    if (!hit) return null;
+    const title = `한국 변동성지수(VKOSPI) ${fmtIndexValue(n)} · ${hit.meaning}(${hit.range}). ${hit.range === '20~30' ? '옵션 보험료가 저렴하고 장중 등락 폭이 작습니다.' : hit.range === '30~50' ? '상승·하락 공통으로 수급과 거래대금이 활발하고 추세 탄력이 강합니다.' : hit.range === '50~70' ? '매수·매도가 한쪽으로 쏠리며 하루에도 큰 폭의 급등락이 나타날 수 있습니다.' : hit.range === '70 이상' ? '사이드카 발동, 레버리지 청산 등 비정상적 수급 쏠림 가능성이 큰 구간입니다.' : '코스피200 옵션에 반영된 향후 30일 기대 변동성이 낮습니다.'}`;
+    return {
+      key: hit.key,
+      html: `<span class="mi-mood mi-mood-${hit.key}">${hit.label}</span>`,
+      title,
+    };
+  }
+  if (key === 'hy-oas') {
+    const bands = [
+      { max: 3, key: 'calm', label: '초안정', range: '3.0% 미만', meaning: '기업 자금 조달이 수월하고 유동성이 풍부하지만, 위험이 저평가될 수 있습니다.' },
+      { max: 4, key: 'normal', label: '안정', range: '3.0~4.0%', meaning: '부도 위험 우려가 낮고 위험자산 투자가 원활한 구간입니다.' },
+      { max: 5, key: 'watch', label: '경계', range: '4.0~5.0%', meaning: '장기 평균 부근으로 경기 둔화나 금리 부담에 대한 경계가 커집니다.' },
+      { max: 7, key: 'uneasy', label: '위험', range: '5.0~7.0%', meaning: '안전자산 선호가 강해지고 주식 조정·하락장과 겹치기 쉬운 구간입니다.' },
+    ];
+    const hit = bands.find((b) => n < b.max)
+      || { key: 'panic', label: '위기', range: '7.0% 이상', meaning: '기업 연쇄 부도와 금융 시스템 위기가 우려되는 구간입니다.' };
+    const date = it.as_of ? ` · 기준일 ${it.as_of}` : '';
+    const title = `미국 ICE BofA 하이일드 스프레드 ${fmtIndexValue(n)}% · ${hit.label}(${hit.range}). ${hit.meaning}${date}. 참고 사례: 2020년 코로나 약 10.8%, 2008년 금융위기 21.82%`;
+    return {
+      key: hit.key,
+      html: `<span class="mi-mood mi-mood-${hit.key}">${hit.label}</span>`,
+      title,
+    };
+  }
+  if (key !== 'vix') return null;
   const bands = [
     { max: 15, key: 'calm', label: '안정', range: '15 미만' },
     { max: 20, key: 'normal', label: '보통', range: '15~20' },
@@ -151,26 +185,38 @@ function oilHint(it) {
   const unit = (it && it.unit) ? ` ${it.unit}` : '';
   return `${base} · 현재 ${shown}${unit}`;
 }
+function highYieldSpreadHint(it) {
+  if (String((it && it.key) || '').toLowerCase() !== 'hy-oas') return null;
+  const date = it.as_of ? ` · 기준일 ${it.as_of}` : '';
+  return `미국 ICE BofA 하이일드 회사채 옵션조정 스프레드. 값은 %, 변화량은 전 관측일 대비 %p${date}`;
+}
 function renderMarketIndexItem(it) {
+  const isSpread = String((it && it.key) || '').toLowerCase() === 'hy-oas';
+  const unavailable = Boolean(it.unavailable);
   const dir = signClass(it.change_pct ?? it.change);
   const deltaParts = [];
-  if (it.change != null) deltaParts.push(fmtIndexDelta(it.change));
+  if (!unavailable && it.change != null) deltaParts.push(`${fmtIndexDelta(it.change)}${isSpread ? '%p' : ''}`);
   if (it.change_pct != null) deltaParts.push(`(${fmtIndexPct(it.change_pct)})`);
   const mood = fearMood(it);
-  const hint = mood ? mood.title : (volHint(it) || oilHint(it));
+  const hint = unavailable
+    ? (it.error || '서버에서 지수 데이터를 받지 못했습니다.')
+    : (mood ? mood.title : (volHint(it) || oilHint(it) || highYieldSpreadHint(it)));
   const title = hint ? ` title="${esc(hint)}"` : '';
   const moodHtml = mood ? mood.html : '';
   const moodCls = mood ? ` mood-${mood.key}` : '';
+  const unavailableCls = unavailable ? ' mi-unavailable' : '';
   const chart = renderMarketIndexMiniChart(it);
   const yearCls = chart ? ' has-year' : '';
-  return `<span class="market-index-item ${dir}${moodCls}${yearCls}"${title}><span class="mi-head"><span class="mi-label">${esc(it.label)}</span>${moodHtml}</span>${chart}<span class="mi-value">${fmtIndexValue(it.value)}</span><span class="mi-delta">${deltaParts.join(' ') || '-'}</span></span>`;
+  const valueUnit = isSpread ? '%' : '';
+  const value = unavailable ? '조회 실패' : `${fmtIndexValue(it.value)}${valueUnit}`;
+  const delta = unavailable ? '' : `<span class="mi-delta">${deltaParts.join(' ') || '-'}</span>`;
+  return `<span class="market-index-item ${dir}${moodCls}${yearCls}${unavailableCls}"${title}><span class="mi-head"><span class="mi-label">${esc(it.label)}</span>${moodHtml}</span>${chart}<span class="mi-value">${value}</span>${delta}</span>`;
 }
 const MARKET_INDEX_GROUPS = [
   { id: 'kr', label: '한국', keys: ['kospi', 'kosdaq', 'fut'] },
-  { id: 'us', label: '미국', keys: ['nasdaq', 'dow'] },
+  { id: 'us', label: '미국', keys: ['nasdaq', 'dow', 'sp500-fut', 'nasdaq-fut', 'dow-fut'] },
   { id: 'oil', label: '국제유가', keys: ['wti', 'brent', 'dubai'] },
-  { id: 'fear', label: '공포지수', keys: ['vix'] },
-  { id: 'vol', label: '변동성', keys: ['vkospi'] },
+  { id: 'fear', label: '시장 위험지표', keys: ['vix', 'hy-oas', 'vkospi'] },
   { id: 'housing', label: '주택매매', keys: ['housing-national', 'housing-seoul'] },
 ];
 function renderMarketIndexStrip(items) {
@@ -200,7 +246,16 @@ async function loadMarketIndices() {
   if (!el) return;
   try {
     const d = await fetchJSON('/market/indices', { timeoutMs: 15000 });
-    const items = d.indices || [];
+    const items = (d.indices || []).slice();
+    if (!items.some((it) => String((it && it.key) || '').toLowerCase() === 'hy-oas')) {
+      const error = (d.errors || []).find((message) => String(message).startsWith('하이일드 스프레드:'));
+      items.push({
+        key: 'hy-oas',
+        label: '하이일드 스프레드',
+        unavailable: true,
+        error: error || '하이일드 스프레드 데이터가 API 응답에 없습니다.',
+      });
+    }
     el.innerHTML = items.length
       ? renderMarketIndexStrip(items)
       : '<span class="market-index-skeleton">지수 데이터 없음</span>';
@@ -2367,7 +2422,7 @@ function renderPositionCards(items, containerId) {
     totalBuy += buyAmt;
     totalEval += holdAmt;
     const code = normStockCode(p.stock_code);
-    const analysisHref = code ? analysisPageUrl(code) : '';
+    const analysisHref = code ? positionChartUrl(p) : '';
     return {
       p,
       name: p.stock_name || p.stock_code || code,
@@ -3374,6 +3429,16 @@ function analysisPageUrl(code) {
   const norm = /^\d+$/.test(raw) ? raw.padStart(6, '0') : raw;
   const url = new URL('/static/analysis.html', window.location.origin);
   if (norm) url.searchParams.set('code', norm);
+  return url.pathname + url.search;
+}
+
+function positionChartUrl(position) {
+  const url = new URL(analysisPageUrl(position.stock_code), window.location.origin);
+  const qty = parseNum(position.buy_quantity);
+  const avg = positionBuyPrice(position);
+  url.searchParams.set('sell', '1');
+  if (qty > 0) url.searchParams.set('qty', String(qty));
+  if (avg > 0) url.searchParams.set('avg', String(avg));
   return url.pathname + url.search;
 }
 

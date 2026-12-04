@@ -20,7 +20,7 @@
     }
   </script>
   <link rel="stylesheet" href="/static/dashboard.css?v=149">
-  <link rel="stylesheet" href="/static/indicators.css?v=7">
+  <link rel="stylesheet" href="/static/indicators.css?v=8">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -35,7 +35,7 @@
       <nav class="tabs tabs-scroll" aria-label="메인 메뉴">
         <a href="/static/dashboard.html?tab=trading" class="tab-link">트레이딩</a>
         <a href="/static/dashboard.html?tab=board" class="tab-link">대시보드</a>
-        <a href="/analysis" class="tab-link">분석 ↗</a>
+        <a href="/analysis" class="tab-link">분석</a>
         <a href="/static/dashboard.html?tab=settings" class="tab-link">설정</a>
       </nav>
       <div class="topbar-actions">
@@ -107,6 +107,17 @@
           <div class="ind-chart-wrap">
             <canvas id="tradeChart" height="220"></canvas>
             <div class="hint" id="chartHint">행을 클릭하면 시계열이 표시됩니다.</div>
+            <div class="ind-representative">
+              <label for="tradeStockSearch">대표종목</label>
+              <div class="ind-stock-search">
+                <input id="tradeStockSearch" class="ind-map-input" type="search" role="combobox"
+                  aria-autocomplete="list" aria-controls="tradeStockSuggestions" aria-expanded="false"
+                  placeholder="종목명 또는 코드 검색" autocomplete="off">
+                <ul class="ind-stock-suggestions" id="tradeStockSuggestions" role="listbox" hidden></ul>
+              </div>
+              <button id="btnClearRepresentativeStock" class="ind-map-fill" type="button" hidden>매핑 해제</button>
+              <div class="hint" id="tradeStockHint" aria-live="polite">업종 행을 선택해 대표종목을 연결하세요.</div>
+            </div>
           </div>
         </div>
       </div>
@@ -141,7 +152,7 @@
     </section>
   </div>
 
-  <script src="/static/indicators.js?v=2"></script>
+  <script src="/static/indicators.js?v=4"></script>
   <script src="/static/indicators_funds.js?v=4"></script>
   <script src="/static/indicators_hs_map.js?v=1"></script>
 </body>

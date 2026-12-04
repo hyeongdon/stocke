@@ -5,6 +5,9 @@
   let view = [];
   let sort = { key: null, dir: 'desc' };
   let grain = 'mti';
+  let selectedItem = null;
+  let representativeSeq = 0;
+  const stockSearch = { items: [], active: -1, timer: null, seq: 0 };
 
   const GRAIN_HINT = {
     mti: '산업코드(세분) · 동일 테마를 HS 단위로 나눔',
@@ -106,41 +109,237 @@
         el.querySelectorAll('tr').forEach((x) => x.classList.remove('active'));
         tr.classList.add('active');
         const i = Number(tr.getAttribute('data-idx'));
-        drawChart(view[i]);
+        selectedItem = view[i];
+        drawChart(selectedItem);
+        loadRepresentativeStock(selectedItem);
       });
     });
     const first = el.querySelector('tr[data-idx="0"]');
     if (first) first.click();
   }
 
-  function drawChart(item) {
+  function drawChart(item, stockBars = []) {
     if (!item) return;
     const labels = (item.series || []).map((s) => s.period_yyyymm);
     const exp = (item.series || []).map((s) => s.exp_usd);
     const imp = (item.series || []).map((s) => s.imp_usd);
+    const closeByMonth = new Map((stockBars || []).map((bar) => {
+      const month = String(bar.timestamp || '').slice(0, 7).replace('-', '');
+      return [month, Number(bar.close) || null];
+    }));
+    const stockPrices = labels.map((period) => closeByMonth.get(period) ?? null);
+    const mappingName = $('tradeStockSearch').dataset.stockName;
+    const mappingCode = $('tradeStockSearch').dataset.stockCode;
     const title = item.label || item.mti_name || item.tag || item.grain_key || '';
     const code = item.mti_code || item.hs_code || '';
     $('chartHint').textContent = `${title}${code ? ` (${code})` : ''} · 월별 수출/수입 (USD)`;
     const ctx = $('tradeChart').getContext('2d');
     if (chart) chart.destroy();
+    const styles = getComputedStyle(document.body);
+    const labelColor = styles.getPropertyValue('--text-secondary').trim() || '#cbd5e1';
+    const gridColor = styles.getPropertyValue('--border').trim() || 'rgba(255,255,255,.1)';
+    const datasets = [
+      { label: '수출 (USD)', data: exp, borderColor: '#0284c7', tension: 0.2, pointRadius: 2, yAxisID: 'yTrade' },
+      { label: '수입 (USD)', data: imp, borderColor: '#b45309', tension: 0.2, pointRadius: 2, yAxisID: 'yTrade' },
+    ];
+    if (mappingCode) {
+      datasets.push({
+        label: `${mappingName || '대표종목'} (${mappingCode}) 종가 (원)`,
+        data: stockPrices,
+        borderColor: '#7c3aed',
+        backgroundColor: '#7c3aed',
+        tension: 0.2,
+        pointRadius: 2,
+        spanGaps: true,
+        yAxisID: 'yPrice',
+      });
+    }
     chart = new Chart(ctx, {
       type: 'line',
       data: {
         labels,
-        datasets: [
-          { label: '수출', data: exp, borderColor: '#38bdf8', tension: 0.2, pointRadius: 2 },
-          { label: '수입', data: imp, borderColor: '#fbbf24', tension: 0.2, pointRadius: 2 },
-        ],
+        datasets,
       },
       options: {
         responsive: true,
-        plugins: { legend: { labels: { color: '#cbd5e1' } } },
+        plugins: { legend: { labels: { color: labelColor } } },
         scales: {
-          x: { ticks: { color: '#94a3b8', maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
-          y: { ticks: { color: '#94a3b8', callback: (v) => wonUsd(v) } },
+          x: { ticks: { color: labelColor, maxRotation: 0, autoSkip: true, maxTicksLimit: 8 }, grid: { color: gridColor } },
+          yTrade: {
+            type: 'linear',
+            position: 'left',
+            title: { display: true, text: '수출입 (USD)', color: labelColor },
+            ticks: { color: labelColor, callback: (v) => wonUsd(v) },
+            grid: { color: gridColor },
+          },
+          yPrice: {
+            type: 'linear',
+            position: 'right',
+            display: Boolean(mappingCode),
+            title: { display: Boolean(mappingCode), text: '종가 (원)', color: labelColor },
+            ticks: { color: labelColor, callback: (v) => Number(v).toLocaleString('ko-KR') },
+            grid: { drawOnChartArea: false },
+          },
         },
       },
     });
+  }
+
+  async function responseJson(response) {
+    let data = {};
+    try { data = await response.json(); } catch (_) {}
+    if (!response.ok || data.success === false) {
+      throw new Error(data.detail || `HTTP ${response.status}`);
+    }
+    return data;
+  }
+
+  function hideStockSuggestions() {
+    $('tradeStockSuggestions').hidden = true;
+    $('tradeStockSearch').setAttribute('aria-expanded', 'false');
+    stockSearch.active = -1;
+  }
+
+  function renderStockSuggestions() {
+    const list = $('tradeStockSuggestions');
+    const input = $('tradeStockSearch');
+    if (!stockSearch.items.length) {
+      list.innerHTML = '<li>검색 결과가 없습니다.</li>';
+    } else {
+      list.innerHTML = stockSearch.items.map((item, index) =>
+        `<li role="option" aria-selected="${index === stockSearch.active}" data-stock-index="${index}">
+          <strong>${esc(item.name)}</strong><span>${esc(item.code)}</span><small>${esc(item.market || '')}</small>
+        </li>`
+      ).join('');
+    }
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  }
+
+  function searchStocks() {
+    const query = $('tradeStockSearch').value.trim();
+    const seq = ++stockSearch.seq;
+    $('tradeStockSearch').dataset.stockCode = '';
+    $('tradeStockSearch').dataset.stockName = '';
+    clearTimeout(stockSearch.timer);
+    if (!query) {
+      stockSearch.items = [];
+      hideStockSuggestions();
+      return;
+    }
+    stockSearch.timer = setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/ladder/search?q=${encodeURIComponent(query)}&limit=10`);
+        const data = await responseJson(response);
+        if (seq !== stockSearch.seq) return;
+        stockSearch.items = data.items || [];
+        stockSearch.active = stockSearch.items.length ? 0 : -1;
+        renderStockSuggestions();
+      } catch (error) {
+        if (seq !== stockSearch.seq) return;
+        stockSearch.items = [];
+        stockSearch.active = -1;
+        $('tradeStockSuggestions').innerHTML = `<li class="ind-stock-error">${esc(error.message || error)}</li>`;
+        $('tradeStockSuggestions').hidden = false;
+      }
+    }, 180);
+  }
+
+  async function loadRepresentativeStock(item) {
+    const seq = ++representativeSeq;
+    const input = $('tradeStockSearch');
+    const clearButton = $('btnClearRepresentativeStock');
+    const hint = $('tradeStockHint');
+    const params = new URLSearchParams({ grain: item.grain, grain_key: item.grain_key });
+    clearTimeout(stockSearch.timer);
+    stockSearch.seq += 1;
+    stockSearch.items = [];
+    input.value = '';
+    input.dataset.stockCode = '';
+    input.dataset.stockName = '';
+    clearButton.hidden = true;
+    hideStockSuggestions();
+    hint.textContent = '대표종목 매핑 조회 중…';
+    try {
+      const mapResponse = await fetch(`/indicators/trade/representative-stock?${params}`);
+      const mapping = (await responseJson(mapResponse)).item;
+      if (seq !== representativeSeq) return;
+      if (!mapping) {
+        hint.textContent = '대표종목을 검색해 선택하면 업종별로 저장됩니다.';
+        drawChart(item);
+        return;
+      }
+
+      input.value = `${mapping.stock_name} (${mapping.stock_code})`;
+      input.dataset.stockCode = mapping.stock_code;
+      input.dataset.stockName = mapping.stock_name;
+      clearButton.hidden = false;
+      hint.textContent = `${mapping.stock_name} (${mapping.stock_code}) 주가 조회 중…`;
+      drawChart(item);
+
+      const priceResponse = await fetch(
+        `/indicators/trade/stock-monthly?stock_code=${encodeURIComponent(mapping.stock_code)}&bars=36`
+      );
+      const priceData = await responseJson(priceResponse);
+      if (seq !== representativeSeq) return;
+      if (!Array.isArray(priceData.bars) || !priceData.bars.length) {
+        throw new Error('월봉 주가 데이터가 없습니다.');
+      }
+      drawChart(item, priceData.bars);
+      hint.textContent = `${mapping.stock_name} (${mapping.stock_code}) · 월봉 종가 · 오른쪽 축 (원)`;
+    } catch (error) {
+      if (seq !== representativeSeq) return;
+      drawChart(item);
+      hint.textContent = `대표종목 주가 조회 실패: ${error.message || error}`;
+    }
+  }
+
+  async function chooseRepresentativeStock(stock) {
+    if (!selectedItem) return;
+    hideStockSuggestions();
+    const input = $('tradeStockSearch');
+    const hint = $('tradeStockHint');
+    const seq = representativeSeq;
+    input.value = `${stock.name} (${stock.code})`;
+    hint.textContent = '대표종목 매핑 저장 중…';
+    try {
+      const response = await fetch('/indicators/trade/representative-stock', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grain: selectedItem.grain,
+          grain_key: selectedItem.grain_key,
+          stock_code: stock.code,
+          stock_name: stock.name,
+        }),
+      });
+      await responseJson(response);
+      if (seq !== representativeSeq) return;
+      await loadRepresentativeStock(selectedItem);
+    } catch (error) {
+      if (seq !== representativeSeq) return;
+      hint.textContent = `대표종목 저장 실패: ${error.message || error}`;
+    }
+  }
+
+  async function clearRepresentativeStock() {
+    if (!selectedItem) return;
+    const hint = $('tradeStockHint');
+    const seq = representativeSeq;
+    const params = new URLSearchParams({
+      grain: selectedItem.grain,
+      grain_key: selectedItem.grain_key,
+    });
+    hint.textContent = '대표종목 매핑 해제 중…';
+    try {
+      const response = await fetch(`/indicators/trade/representative-stock?${params}`, { method: 'DELETE' });
+      await responseJson(response);
+      if (seq !== representativeSeq) return;
+      await loadRepresentativeStock(selectedItem);
+    } catch (error) {
+      if (seq !== representativeSeq) return;
+      hint.textContent = `대표종목 매핑 해제 실패: ${error.message || error}`;
+    }
   }
 
   function esc(s) {
@@ -158,6 +357,15 @@
   }
 
   async function load() {
+    selectedItem = null;
+    representativeSeq += 1;
+    clearTimeout(stockSearch.timer);
+    stockSearch.seq += 1;
+    $('tradeStockSearch').value = '';
+    $('tradeStockSearch').dataset.stockCode = '';
+    $('tradeStockSearch').dataset.stockName = '';
+    $('btnClearRepresentativeStock').hidden = true;
+    $('tradeStockHint').textContent = '업종 행을 선택해 대표종목을 연결하세요.';
     $('tradeHint').textContent = '조회 중…';
     try {
       const r = await fetch(`/indicators/trade/latest?grain=${encodeURIComponent(grain)}&limit_tags=${grain === 'hs6' || grain === 'hs10' ? 300 : 80}`);
@@ -176,6 +384,31 @@
   document.querySelectorAll('.ind-grain-btn').forEach((btn) => {
     btn.addEventListener('click', () => setGrain(btn.getAttribute('data-grain')));
   });
+  $('tradeStockSearch').addEventListener('input', searchStocks);
+  $('tradeStockSearch').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      hideStockSuggestions();
+      return;
+    }
+    if (!stockSearch.items.length || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === 'ArrowDown') {
+      stockSearch.active = (stockSearch.active + 1) % stockSearch.items.length;
+      renderStockSuggestions();
+    } else if (event.key === 'ArrowUp') {
+      stockSearch.active = (stockSearch.active - 1 + stockSearch.items.length) % stockSearch.items.length;
+      renderStockSuggestions();
+    } else {
+      chooseRepresentativeStock(stockSearch.items[stockSearch.active]);
+    }
+  });
+  $('tradeStockSearch').addEventListener('blur', () => setTimeout(hideStockSuggestions, 120));
+  $('tradeStockSuggestions').addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    const option = event.target.closest('[data-stock-index]');
+    if (option) chooseRepresentativeStock(stockSearch.items[Number(option.dataset.stockIndex)]);
+  });
+  $('btnClearRepresentativeStock').addEventListener('click', clearRepresentativeStock);
   $('btnRefresh')?.addEventListener('click', load);
   load();
 })();
