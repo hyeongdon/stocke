@@ -15,7 +15,7 @@ import io
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 from utils.naver_market_sum_crawler import crawl_all_markets  # noqa: E402
 from utils.fundamental_mart_store import upsert_many  # noqa: E402
-from utils.datetime_kst import kst_today  # noqa: E402
+from utils.market_hours import daily_bar_settled_date  # noqa: E402
 
 LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 LOG_FILE = os.path.join(LOG_DIR, "fundamental_mart_batch.log")
@@ -79,16 +79,26 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_as_of_date(as_of: str | None) -> date:
+    if as_of:
+        return datetime.strptime(as_of.strip()[:10], "%Y-%m-%d").date()
+    settled_date = daily_bar_settled_date()
+    if settled_date is None:
+        raise RuntimeError("확정된 KRX 거래일을 확인하지 못했습니다.")
+    return settled_date
+
+
 def main() -> int:
     setup_logging()
     args = parse_args()
     log = logging.getLogger(__name__)
     log.info("===== fundamental_mart_batch 시작 =====")
 
-    if args.as_of:
-        as_of_date = datetime.strptime(args.as_of.strip()[:10], "%Y-%m-%d").date()
-    else:
-        as_of_date = kst_today()
+    try:
+        as_of_date = resolve_as_of_date(args.as_of)
+    except (ValueError, RuntimeError):
+        log.exception("기본적분석 마트 기준일 결정 실패")
+        return 1
 
     markets = None if args.market == "all" else [args.market]
     log.info("기본적분석 마트 배치 시작 — as_of=%s market=%s", as_of_date, args.market)
@@ -99,22 +109,26 @@ def main() -> int:
     def on_detail(done: int, total: int) -> None:
         log.info("종목 재무 %d/%d", done, total)
 
-    rows = crawl_all_markets(
-        markets=markets,
-        page_delay_sec=args.page_delay,
-        on_page=on_page,
-        workers=args.workers,
-        on_detail=on_detail,
-    )
-    if not rows:
-        log.error("수집된 데이터가 없습니다.")
+    try:
+        rows = crawl_all_markets(
+            markets=markets,
+            page_delay_sec=args.page_delay,
+            on_page=on_page,
+            workers=args.workers,
+            on_detail=on_detail,
+        )
+        if not rows:
+            log.error("수집된 데이터가 없습니다.")
+            return 1
+
+        for r in rows:
+            r["source"] = "naver"
+
+        saved = upsert_many(rows, as_of_date=as_of_date)
+    except Exception:
+        log.exception("기본적분석 마트 수집/저장 실패")
         return 1
 
-    # source 태그
-    for r in rows:
-        r["source"] = "naver"
-
-    saved = upsert_many(rows, as_of_date=as_of_date)
     log.info("완료 — %d건 upsert (as_of=%s)", saved, as_of_date)
     log.info("===== fundamental_mart_batch 종료 =====")
     return 0

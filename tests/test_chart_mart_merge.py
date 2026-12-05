@@ -277,6 +277,16 @@ class BatchFetchPlanTests(unittest.IsolatedAsyncioTestCase):
         ns = mock.Mock(deep_budget=50)
         self.assertEqual(b.resolve_budget(ns, ["1D", "1MO"]), {"1D": 50, "1MO": 50})
 
+    def test_batch_as_of_uses_last_settled_trading_day(self):
+        settled = date(2026, 12, 4)
+        with mock.patch.object(self.b, "daily_bar_settled_date", return_value=settled):
+            self.assertEqual(self.b._ohlcv_as_of_date(), settled)
+
+    def test_batch_as_of_fails_when_no_settled_trading_day_is_available(self):
+        with mock.patch.object(self.b, "daily_bar_settled_date", return_value=None):
+            with self.assertRaises(RuntimeError):
+                self.b._ohlcv_as_of_date()
+
     def test_prioritize_universe_favorites_first(self):
         items = [{"stock_code": c} for c in ("000020", "000040", "005930", "035720")]
         out = self.b.prioritize_universe(items, {"035720", "005930"})

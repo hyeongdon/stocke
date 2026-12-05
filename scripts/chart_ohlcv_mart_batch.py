@@ -51,6 +51,7 @@ from utils.chart_ohlcv_mart_store import (  # noqa: E402
 )
 from utils.volume_profile_store import PROFILE_INTERVALS, upsert_from_rows  # noqa: E402
 from utils.datetime_kst import kst_today, now_kst  # noqa: E402
+from utils.market_hours import daily_bar_settled_date  # noqa: E402
 
 LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 LOG_FILE = os.path.join(LOG_DIR, "chart_ohlcv_mart_batch.log")
@@ -165,6 +166,13 @@ def _parse_codes(raw: str) -> List[str]:
             seen.add(code)
             out.append(code)
     return out
+
+
+def _ohlcv_as_of_date() -> date:
+    as_of = daily_bar_settled_date()
+    if as_of is None:
+        raise RuntimeError("확정된 KRX 거래일을 확인하지 못했습니다.")
+    return as_of
 
 
 def _load_favorites() -> List[Dict[str, str]]:
@@ -353,7 +361,7 @@ def _save_profiles(
 
 
 def run_profile_only(args: argparse.Namespace, logger: logging.Logger) -> int:
-    as_of = kst_today()
+    as_of = _ohlcv_as_of_date()
     explicit = _parse_codes(args.codes)
     total = 0
     for interval in PROFILE_INTERVALS:
@@ -395,7 +403,8 @@ def _notify(enabled: bool, fn, logger: logging.Logger, **kwargs) -> None:
 
 async def _run_async(args: argparse.Namespace, logger: logging.Logger) -> Tuple[int, Dict]:
     ensure_chart_ohlcv_series_table()
-    as_of, universe = load_universe(args)
+    _, universe = load_universe(args)
+    as_of = _ohlcv_as_of_date()
     intervals = _parse_intervals(args.intervals)
     if universe:
         universe = prioritize_universe(universe, {it["stock_code"] for it in _load_favorites()})
@@ -404,7 +413,7 @@ async def _run_async(args: argparse.Namespace, logger: logging.Logger) -> Tuple[
         resolve_budget(args, intervals),
     )
     chunk_size = max(1, int(getattr(args, "chunk_size", 100) or 100))
-    as_of_date = as_of if isinstance(as_of, date) else kst_today()
+    as_of_date = as_of
     meta: Dict = {
         "as_of": str(as_of),
         "scope": args.scope,
