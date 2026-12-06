@@ -231,17 +231,29 @@
     const n = Math.max(1, steps || 1);
     const total = Math.max(0, Math.floor(Number(budget) || 0));
     const r = Number(ratio) || 1.2;
-    const grow = mode === 'grow' && r > 1 && n > 1;
-    if (!grow) {
+    const geometric = (mode === 'grow' || mode === 'shrink') && r > 1 && n > 1;
+    if (!geometric) {
       const per = Math.floor(total / n);
       return Array(n).fill(per);
     }
     const weights = [];
-    for (let i = 0; i < n; i++) weights.push(Math.pow(r, i));
+    for (let i = 0; i < n; i++) {
+      weights.push(mode === 'shrink' ? Math.pow(r, n - 1 - i) : Math.pow(r, i));
+    }
     const totalW = weights.reduce((a, b) => a + b, 0);
     const out = weights.map((w) => Math.floor(total * w / totalW));
     out[out.length - 1] += total - out.reduce((a, b) => a + b, 0);
     return out;
+  }
+
+  function allocModeLabel(mode, ratio) {
+    if (mode === 'grow') return '증가 ' + (ratio || 1.2) + '배';
+    if (mode === 'shrink') return '감소 ' + (ratio || 1.2) + '배';
+    return '균등';
+  }
+
+  function normalizeAllocMode(mode) {
+    return mode === 'grow' || mode === 'shrink' ? mode : 'equal';
   }
 
   function stepAmounts(budget, steps, mode, ratio, firstBoost, firstPct) {
@@ -262,7 +274,7 @@
 
   function allocText(p) {
     const pr = prof(p);
-    const base = pr.alloc_mode === 'grow' ? ('증가 ' + (pr.alloc_ratio || 1.2) + '배') : '균등';
+    const base = allocModeLabel(pr.alloc_mode, pr.alloc_ratio);
     if (pr.first_boost) return base + ' · 1차 ' + (pr.first_boost_pct || 20) + '%';
     return base;
   }
@@ -1137,7 +1149,7 @@
         daily_low_count: parseInt(v('lowCount'), 10) || 3,
         step_pct: Number(v('step')) || 5,
         max_steps: Math.min(20, Math.max(1, parseInt(v('maxSteps'), 10) || 10)),
-        alloc_mode: v('alloc') === 'grow' ? 'grow' : 'equal',
+        alloc_mode: normalizeAllocMode(v('alloc')),
         alloc_ratio: Math.min(3, Math.max(1.05, Math.round((Number(v('allocRatio')) || 1.2) * 100) / 100)),
         first_boost: !!f.elements.firstBoost.checked,
         first_boost_pct: Math.min(80, Math.max(5, Math.round((Number(v('firstBoostPct')) || 20) * 10) / 10)),
@@ -1151,11 +1163,11 @@
     const amounts = stepAmounts(o.budget, pr.max_steps, pr.alloc_mode, pr.alloc_ratio, pr.first_boost, pr.first_boost_pct);
     const tail = pr.max_steps + '차 ' + fmt(amounts[amounts.length - 1]) + '원';
     if (pr.first_boost) {
-      const mode = pr.alloc_mode === 'grow' ? ('증가 ' + pr.alloc_ratio + '배') : '균등';
-      return mode + ' · 1차 ' + pr.first_boost_pct + '% ' + fmt(amounts[0]) + '원 → ' + tail;
+      return allocModeLabel(pr.alloc_mode, pr.alloc_ratio)
+        + ' · 1차 ' + pr.first_boost_pct + '% ' + fmt(amounts[0]) + '원 → ' + tail;
     }
-    if (pr.alloc_mode === 'grow') {
-      return '증가 ' + pr.alloc_ratio + '배 · 1차 ' + fmt(amounts[0]) + '원 → ' + tail;
+    if (pr.alloc_mode === 'grow' || pr.alloc_mode === 'shrink') {
+      return allocModeLabel(pr.alloc_mode, pr.alloc_ratio) + ' · 1차 ' + fmt(amounts[0]) + '원 → ' + tail;
     }
     return '균등 · 차수당 ' + fmt(amounts[0]) + '원';
   }
@@ -1163,9 +1175,10 @@
   function syncAllocFields() {
     const f = document.getElementById('newPlanForm');
     if (!f || !f.elements.alloc) return;
-    const grow = f.elements.alloc.value === 'grow';
+    const mode = f.elements.alloc.value;
+    const geometric = mode === 'grow' || mode === 'shrink';
     const row = f.querySelector('.ld-alloc-grow');
-    if (row) row.hidden = !grow;
+    if (row) row.hidden = !geometric;
     const boostRow = f.querySelector('.ld-first-boost');
     const boost = !!(f.elements.firstBoost && f.elements.firstBoost.checked);
     if (boostRow) boostRow.hidden = !boost;
@@ -1176,18 +1189,22 @@
     const pct = Math.min(80, Math.max(5, Number(f.elements.firstBoostPct.value) || 20));
     if (boost) {
       const equalPct = 100 / steps;
-      const rest = grow
-        ? ('나머지는 차수가 오를수록 이전의 ' + ratio + '배입니다.')
-        : '나머지는 차수마다 같은 금액입니다.';
+      let rest = '나머지는 차수마다 같은 금액입니다.';
+      if (mode === 'grow') rest = '나머지는 차수가 오를수록 이전의 ' + ratio + '배입니다.';
+      else if (mode === 'shrink') rest = '나머지는 차수가 오를수록 이전의 1/' + ratio + '입니다.';
       const warn = steps > 1 && pct <= equalPct
         ? (' 균등(' + equalPct.toFixed(1) + '%)보다 크지 않아 1차가 커지지 않습니다.')
         : '';
       hint.textContent = '1차는 총 투자금의 ' + pct + '%입니다. ' + rest + warn;
       return;
     }
-    hint.textContent = grow
-      ? ('1차가 가장 작고, 다음 차수는 이전 차수의 ' + ratio + '배입니다. 합계는 총 투자금입니다. 차수를 늘리면 1차 금액은 더 작아집니다.')
-      : '차수마다 같은 금액입니다. 차수당 = 총 투자금 ÷ 최대 차수.';
+    if (mode === 'grow') {
+      hint.textContent = '1차가 가장 작고, 다음 차수는 이전 차수의 ' + ratio + '배입니다. 합계는 총 투자금입니다. 차수를 늘리면 1차 금액은 더 작아집니다.';
+    } else if (mode === 'shrink') {
+      hint.textContent = '1차가 가장 크고, 다음 차수는 이전 차수의 1/' + ratio + '입니다. 합계는 총 투자금입니다. 위에 많이 배분합니다.';
+    } else {
+      hint.textContent = '차수마다 같은 금액입니다. 차수당 = 총 투자금 ÷ 최대 차수.';
+    }
   }
 
   function renderPreview() {
@@ -1371,7 +1388,7 @@
     f.elements.name.value = p.name || '';
     f.elements.budget.value = String(p.budget || 0);
     formatMoneyInput(f.elements.budget);
-    f.elements.alloc.value = pr.alloc_mode === 'grow' ? 'grow' : 'equal';
+    f.elements.alloc.value = normalizeAllocMode(pr.alloc_mode);
     f.elements.allocRatio.value = pr.alloc_ratio != null ? pr.alloc_ratio : 1.2;
     f.elements.firstBoost.checked = !!pr.first_boost;
     f.elements.firstBoostPct.value = pr.first_boost_pct != null ? pr.first_boost_pct : 20;
@@ -1603,7 +1620,8 @@
         entry_price: Number(q.get('entry_price')) || 0,
         step_pct: Number(q.get('step_pct')) || 5,
         max_steps: Number(q.get('max_steps')) || 10,
-        alloc_mode: q.get('alloc_mode') === 'grow' ? 'grow' : 'equal',
+        alloc_mode: normalizeAllocMode(q.get('alloc_mode')),
+        alloc_ratio: Number(q.get('alloc_ratio')) || 1.2,
       },
     });
     if (!q.get('name')) document.getElementById('newPlanForm').elements.search.value = code;

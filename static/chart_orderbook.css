@@ -206,6 +206,16 @@
   user-select: none;
 }
 .cob-ma input { accent-color: var(--accent); }
+.cob-ma:has(input[data-ma]) { color: var(--text); }
+.cob-ma-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+  background: var(--ma-swatch, currentColor);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ma-swatch, currentColor) 35%, transparent);
+}
 
 .cob-fav-toggle {
   flex: 0 0 auto;

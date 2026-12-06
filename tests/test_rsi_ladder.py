@@ -84,6 +84,24 @@ def test_grow_amounts_rise_and_sum_to_budget():
     assert merge_profile({})["first_boost"] is False
 
 
+def test_shrink_amounts_fall_and_sum_to_budget():
+    amounts = step_amounts(10_000_000, 10, "shrink", 1.2)
+    grown = step_amounts(10_000_000, 10, "grow", 1.2)
+    assert sum(amounts) == 10_000_000
+    assert amounts[0] > 1_000_000 > amounts[-1]
+    assert all(amounts[i] > amounts[i + 1] for i in range(9))
+    for i in range(8):
+        assert 1.15 <= amounts[i] / amounts[i + 1] <= 1.25
+    # grow의 뒤집힌 형태(잔여원 보정으로 끝자리만 소폭 차이)
+    assert abs(amounts[0] - grown[-1]) <= 10
+    assert abs(amounts[-1] - grown[0]) <= 10
+
+    p = _plan(profile=merge_profile({"alloc_mode": "shrink", "alloc_ratio": 1.2}))
+    assert step_budget(p, 1) == amounts[0]
+    assert step_qty(p, 70_000, step=1) > step_qty(p, 70_000, step=10)
+    assert merge_profile({"alloc_mode": "shrink"})["alloc_mode"] == "shrink"
+
+
 def test_first_boost_takes_set_share_rest_stays_equal():
     amounts = step_amounts(10_000_000, 10, "equal", 1.2, first_boost=True, first_boost_pct=20)
     assert amounts[0] == 2_000_000

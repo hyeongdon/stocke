@@ -1,6 +1,6 @@
-"""주요 지수(VIX·VKOSPI·코스피·코스닥·코스피200 선물·나스닥·다우·국제유가·주택매매지수) 조회.
+"""주요 지수(VIX·VKOSPI·코스피·코스닥·코스피200 선물·나스닥·다우·국제유가·주택매매·기준금리·환율) 조회.
 
-VIX·코스피·코스닥·코스피200 선물·나스닥·다우·WTI·브렌트·두바이는 네이버 금융,
+VIX·코스피·코스닥·코스피200 선물·나스닥·다우·WTI·브렌트·두바이·환율·기준금리는 네이버 금융,
 VKOSPI(코스피200 변동성지수)는 증권플러스 시세. 네이버 지수 API에는 VKOSPI가 없다.
 """
 from __future__ import annotations
@@ -45,10 +45,21 @@ VIX_DAY_URL = (
 )
 ENERGY_LIST_URL = "https://api.stock.naver.com/marketindex/energy"
 ENERGY_PRICES_URL = "https://api.stock.naver.com/marketindex/energy/{code}/prices"
+EXCHANGE_LIST_URL = "https://api.stock.naver.com/marketindex/exchange"
+STANDARD_INTEREST_URL = "https://api.stock.naver.com/marketindex/standardInterest"
 _OIL_SPECS = (
     ("CLcv1", "wti", "WTI"),
     ("LCOcv1", "brent", "브렌트유"),
     ("DCBc1", "dubai", "두바이유"),
+)
+_RATE_SPECS = (
+    ("KOR", "bok-rate", "한은"),
+    ("USA", "fed-rate", "연준"),
+)
+_FX_SPECS = (
+    ("FX_USDKRW", "usd-krw", "달러"),
+    ("FX_EURKRW", "eur-krw", "유로"),
+    ("FX_JPYKRW", "jpy-krw", "엔"),
 )
 _US_FUTURE_SPECS = (
     ("ES=F", "sp500-fut", "S&P500 선물"),
@@ -774,6 +785,113 @@ def _row_from_energy(data: object, key: str, label: str) -> Dict[str, Any]:
     }
 
 
+def _row_from_marketindex(
+    data: object,
+    key: str,
+    label: str,
+    *,
+    unit: Optional[str] = None,
+    include_pct: bool = True,
+) -> Dict[str, Any]:
+    """네이버 marketindex(환율·기준금리 등) 공통 행."""
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{label} empty")
+    direction = _direction_from_compare(data.get("fluctuationsType"))
+    value = _to_float(data.get("closePrice"))
+    if value is None:
+        raise RuntimeError(f"{label} empty")
+    change = _signed_change(_to_float(data.get("fluctuations")), direction)
+    pct = _to_float(data.get("fluctuationsRatio")) if include_pct else None
+    if pct is not None and direction == "down" and pct > 0:
+        pct = -pct
+    if pct is not None and direction == "up" and pct < 0:
+        pct = abs(pct)
+    as_of = _ymd_from_local_traded(data.get("localTradedAt"))
+    row: Dict[str, Any] = {
+        "key": key,
+        "label": label,
+        "value": value,
+        "change": round(change, 4) if change is not None else None,
+        "change_pct": round(pct, 2) if pct is not None else None,
+        "direction": direction,
+        "unit": unit or (str(data.get("unit") or "").strip() or None),
+    }
+    if as_of:
+        row["as_of"] = as_of
+    next_release = str(data.get("nextReleaseKoreaDate") or "").strip()
+    if next_release and len(next_release) == 8 and next_release.isdigit():
+        row["next_release"] = f"{next_release[:4]}-{next_release[4:6]}-{next_release[6:8]}"
+    return row
+
+
+def _fetch_central_bank_rates() -> List[Dict[str, Any]]:
+    """한은·연준 기준금리."""
+    resp = requests.get(STANDARD_INTEREST_URL, timeout=12, headers=HEADERS)
+    resp.raise_for_status()
+    rows = resp.json()
+    if not isinstance(rows, list):
+        raise RuntimeError("standard interest list empty")
+    by_nation = {
+        str(row.get("nationType") or "").upper(): row
+        for row in rows
+        if isinstance(row, dict)
+    }
+    out: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    for nation, key, label in _RATE_SPECS:
+        item = by_nation.get(nation)
+        if not item:
+            missing.append(label)
+            continue
+        row = _row_from_marketindex(item, key, label, unit="%", include_pct=False)
+        # 기준금리는 직전 결정 대비 %p. 소수 둘째까지.
+        if row.get("change") is not None:
+            row["change"] = round(float(row["change"]), 2)
+        out.append(row)
+    if not out:
+        raise RuntimeError(
+            "central bank rate empty" + (f": {', '.join(missing)}" if missing else "")
+        )
+    return out
+
+
+def _fetch_exchange_rates() -> List[Dict[str, Any]]:
+    """달러·유로·엔 대원 환율."""
+    resp = requests.get(EXCHANGE_LIST_URL, timeout=12, headers=HEADERS)
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError("exchange list empty")
+    rows: List[Any] = []
+    for key in ("majorList", "normalList"):
+        chunk = payload.get(key)
+        if isinstance(chunk, list):
+            rows.extend(chunk)
+    by_code: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("reutersCode") or "")
+        if code and code not in by_code:
+            by_code[code] = row
+    out: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    for code, key, label in _FX_SPECS:
+        item = by_code.get(code)
+        if not item:
+            missing.append(label)
+            continue
+        row = _row_from_marketindex(item, key, label, unit="KRW")
+        if row.get("change") is not None:
+            row["change"] = round(float(row["change"]), 2)
+        out.append(row)
+    if not out:
+        raise RuntimeError(
+            "exchange rate empty" + (f": {', '.join(missing)}" if missing else "")
+        )
+    return out
+
+
 def _fetch_oils() -> List[Dict[str, Any]]:
     """WTI·브렌트·두바이. 에너지 목록 API에서 한 번에 집는다."""
     resp = requests.get(ENERGY_LIST_URL, timeout=12, headers=HEADERS)
@@ -1160,6 +1278,8 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
         futs = {pool.submit(fn): ("one", name) for name, fn in jobs}
         futs[pool.submit(_fetch_oils)] = ("many", "국제유가")
         futs[pool.submit(_fetch_housing_indices)] = ("many", "주택매매지수")
+        futs[pool.submit(_fetch_central_bank_rates)] = ("many", "기준금리")
+        futs[pool.submit(_fetch_exchange_rates)] = ("many", "환율")
         for fut in as_completed(futs):
             kind, name = futs[fut]
             try:
@@ -1189,6 +1309,11 @@ def _fetch_live_indices_payload() -> Dict[str, Any]:
         "dubai": 13,
         "housing-national": 14,
         "housing-seoul": 15,
+        "bok-rate": 16,
+        "fed-rate": 17,
+        "usd-krw": 18,
+        "eur-krw": 19,
+        "jpy-krw": 20,
     }
     indices.sort(key=lambda row: order.get(str(row.get("key") or row.get("label") or ""), 99))
 

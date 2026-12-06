@@ -133,6 +133,8 @@ function computeSplit(plan, currentPrice) {
       cumCost,
       avg,
       vsCur: currentPrice > 0 ? ((l.price - currentPrice) / currentPrice) * 100 : null,
+      /* 해당 차수 매수가 ÷ 그 시점 누적평단 — 감시 화면 «평단 대비»와 동일 */
+      fromAvg: avg > 0 ? (l.price / avg - 1) * 100 : null,
     };
   });
   const avg = cumQty ? cumCost / cumQty : 0;
@@ -284,8 +286,8 @@ class SplitPlanner {
     const custom = levels.some((l, i) => l.price !== prices[i] || Math.abs(l.weight - weights[i]) > 1e-6);
     const warns = [];
     if (custom) warns.push(`차수 가격·비중을 직접 수정했습니다. 사다리는 1차 ${splitFmt(levels[0].price)}원에서 직전 체결가 대비 -${gap}%마다 매수하므로 예상 평단이 달라질 수 있습니다. [재생성]으로 맞춘 뒤 넘기는 것을 권장합니다.`);
-    if (p.preset === 'reverse') warns.push('사다리는 역피라미드 배분을 지원하지 않아 균등 배분으로 넘깁니다.');
     if (warns.length && !confirm(`${warns.join('\n\n')}\n\n그래도 사다리 등록 화면을 열까요?`)) return;
+    const allocMode = p.preset === 'pyramid' ? 'grow' : p.preset === 'reverse' ? 'shrink' : 'equal';
     const q = new URLSearchParams({
       code: this.code,
       name: this.panel.name || '',
@@ -293,7 +295,8 @@ class SplitPlanner {
       entry_price: String(levels[0].price),
       step_pct: String(gap),
       max_steps: String(n),
-      alloc_mode: p.preset === 'pyramid' ? 'grow' : 'equal',
+      alloc_mode: allocMode,
+      alloc_ratio: String(SPLIT_GROW_RATIO),
       from: 'split',
     });
     window.open(`/ladder?${q.toString()}`, '_blank');
@@ -356,9 +359,10 @@ class SplitPlanner {
           <td>${splitFmt(row.qty)}</td>
           <td>${splitFmt(row.cost)}</td>
           <td class="avg">${splitFmt(row.avg)}</td>
+          <td class="${cls(row.fromAvg)}" title="해당 차수 매수가 ÷ 누적평단">${i === 0 || row.fromAvg == null ? '—' : splitPct(row.fromAvg)}</td>
           <td><button type="button" class="cob-split-del" data-del-level="${i}" title="삭제">×</button></td>
         </tr>`).join('')
-      : `<tr><td colspan="8" class="dim center">기준가를 구할 수 없습니다. 기준가를 직접 입력하세요</td></tr>`;
+      : `<tr><td colspan="9" class="dim center">기준가를 구할 수 없습니다. 기준가를 직접 입력하세요</td></tr>`;
 
     const stopTxt = r.stopLoss == null
       ? '-'
@@ -386,7 +390,7 @@ class SplitPlanner {
       </div>
       <div class="cob-split-table-wrap">
         <table class="cob-split-table">
-          <thead><tr><th>차수</th><th>가격</th><th>현재가比</th><th>비중</th><th>수량</th><th>금액</th><th>누적평단</th><th></th></tr></thead>
+          <thead><tr><th>차수</th><th>가격</th><th>현재가比</th><th>비중</th><th>수량</th><th>금액</th><th>누적평단</th><th title="해당 차수까지 체결됐을 때 매수가의 평단 대비 이격">평단대비</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>

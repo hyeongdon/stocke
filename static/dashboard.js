@@ -185,29 +185,49 @@ function oilHint(it) {
   const unit = (it && it.unit) ? ` ${it.unit}` : '';
   return `${base} · 현재 ${shown}${unit}`;
 }
+function rateFxHint(it) {
+  const key = String((it && it.key) || '').toLowerCase();
+  const tips = {
+    'bok-rate': '한국은행 기준금리. 등락은 직전 금리결정 대비 %p',
+    'fed-rate': '미국 연방준비제도(연준) 기준금리(목표 상단). 등락은 직전 FOMC 결정 대비 %p',
+    'usd-krw': '원/달러 환율(하나은행 고시). 값이 오르면 원화 약세',
+    'eur-krw': '원/유로 환율(하나은행 고시)',
+    'jpy-krw': '원/100엔 환율(하나은행 고시)',
+  };
+  const base = tips[key];
+  if (!base) return null;
+  const n = Number(it && it.value);
+  const shown = Number.isFinite(n) ? fmtIndexValue(n) : '-';
+  const unit = key.endsWith('-rate') ? '%' : ((it && it.unit) ? ` ${it.unit}` : '');
+  const date = it.as_of ? ` · 기준 ${it.as_of}` : '';
+  const next = it.next_release ? ` · 다음 발표 ${it.next_release}` : '';
+  return `${base} · 현재 ${shown}${unit}${date}${next}`;
+}
 function highYieldSpreadHint(it) {
   if (String((it && it.key) || '').toLowerCase() !== 'hy-oas') return null;
   const date = it.as_of ? ` · 기준일 ${it.as_of}` : '';
   return `미국 ICE BofA 하이일드 회사채 옵션조정 스프레드. 값은 %, 변화량은 전 관측일 대비 %p${date}`;
 }
 function renderMarketIndexItem(it) {
-  const isSpread = String((it && it.key) || '').toLowerCase() === 'hy-oas';
+  const key = String((it && it.key) || '').toLowerCase();
+  const isSpread = key === 'hy-oas';
+  const isRate = key === 'bok-rate' || key === 'fed-rate';
   const unavailable = Boolean(it.unavailable);
   const dir = signClass(it.change_pct ?? it.change);
   const deltaParts = [];
-  if (!unavailable && it.change != null) deltaParts.push(`${fmtIndexDelta(it.change)}${isSpread ? '%p' : ''}`);
+  if (!unavailable && it.change != null) deltaParts.push(`${fmtIndexDelta(it.change)}${(isSpread || isRate) ? '%p' : ''}`);
   if (it.change_pct != null) deltaParts.push(`(${fmtIndexPct(it.change_pct)})`);
   const mood = fearMood(it);
   const hint = unavailable
     ? (it.error || '서버에서 지수 데이터를 받지 못했습니다.')
-    : (mood ? mood.title : (volHint(it) || oilHint(it) || highYieldSpreadHint(it)));
+    : (mood ? mood.title : (volHint(it) || oilHint(it) || rateFxHint(it) || highYieldSpreadHint(it)));
   const title = hint ? ` title="${esc(hint)}"` : '';
   const moodHtml = mood ? mood.html : '';
   const moodCls = mood ? ` mood-${mood.key}` : '';
   const unavailableCls = unavailable ? ' mi-unavailable' : '';
   const chart = renderMarketIndexMiniChart(it);
   const yearCls = chart ? ' has-year' : '';
-  const valueUnit = isSpread ? '%' : '';
+  const valueUnit = (isSpread || isRate) ? '%' : '';
   const value = unavailable ? '조회 실패' : `${fmtIndexValue(it.value)}${valueUnit}`;
   const delta = unavailable ? '' : `<span class="mi-delta">${deltaParts.join(' ') || '-'}</span>`;
   return `<span class="market-index-item ${dir}${moodCls}${yearCls}${unavailableCls}"${title}><span class="mi-head"><span class="mi-label">${esc(it.label)}</span>${moodHtml}</span>${chart}<span class="mi-value">${value}</span>${delta}</span>`;
@@ -215,6 +235,7 @@ function renderMarketIndexItem(it) {
 const MARKET_INDEX_GROUPS = [
   { id: 'kr', label: '한국', keys: ['kospi', 'kosdaq', 'fut'] },
   { id: 'us', label: '미국', keys: ['nasdaq', 'dow', 'sp500-fut', 'nasdaq-fut', 'dow-fut'] },
+  { id: 'rates', label: '금리/환율', keys: ['bok-rate', 'fed-rate', 'usd-krw', 'eur-krw', 'jpy-krw'] },
   { id: 'oil', label: '국제유가', keys: ['wti', 'brent', 'dubai'] },
   { id: 'fear', label: '시장 위험지표', keys: ['vix', 'hy-oas', 'vkospi'] },
   { id: 'housing', label: '주택매매', keys: ['housing-national', 'housing-seoul'] },

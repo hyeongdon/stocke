@@ -22,6 +22,8 @@ from utils.market_indices import (
     _fetch_investor_daily,
     _fetch_investor_intraday,
     _fetch_investor_trend,
+    _fetch_central_bank_rates,
+    _fetch_exchange_rates,
     _fetch_high_yield_spread,
     _fetch_oils,
     _fetch_vix,
@@ -612,6 +614,65 @@ OIL_PRICES_WTI = [
     },
 ]
 
+STANDARD_INTEREST_LIST = [
+    {
+        "nationType": "USA",
+        "name": "미국연방준비은행",
+        "closePrice": "4.00",
+        "fluctuations": "0.00",
+        "fluctuationsRatio": "-",
+        "fluctuationsType": {"code": "3", "text": "보합", "name": "UNCHANGED"},
+        "localTradedAt": "2026-10-29T03:00:00+09:00",
+        "nextReleaseKoreaDate": "20261210",
+    },
+    {
+        "nationType": "KOR",
+        "name": "한국은행",
+        "closePrice": "3.25",
+        "fluctuations": "0.25",
+        "fluctuationsRatio": "-",
+        "fluctuationsType": {"code": "2", "text": "상승", "name": "RISING"},
+        "localTradedAt": "2026-11-26T10:00:00+09:00",
+        "nextReleaseKoreaDate": "20270114",
+    },
+]
+
+EXCHANGE_LIST = {
+    "majorList": [
+        {
+            "reutersCode": "FX_USDKRW",
+            "name": "미국 USD",
+            "closePrice": "1,320.00",
+            "fluctuations": "-1.00",
+            "fluctuationsRatio": "-0.08",
+            "fluctuationsType": {"code": "5", "text": "하락", "name": "FALLING"},
+            "unit": "KRW",
+            "localTradedAt": "2026-12-05T21:57:39+09:00",
+        },
+        {
+            "reutersCode": "FX_EURKRW",
+            "name": "유럽 EUR",
+            "closePrice": "1,429.23",
+            "fluctuations": "0.90",
+            "fluctuationsRatio": "0.06",
+            "fluctuationsType": {"code": "2", "text": "상승", "name": "RISING"},
+            "unit": "KRW",
+            "localTradedAt": "2026-12-05T21:57:39+09:00",
+        },
+        {
+            "reutersCode": "FX_JPYKRW",
+            "name": "일본 JPY",
+            "closePrice": "821.38",
+            "fluctuations": "-0.11",
+            "fluctuationsRatio": "-0.01",
+            "fluctuationsType": {"code": "5", "text": "하락", "name": "FALLING"},
+            "unit": "KRW",
+            "localTradedAt": "2026-12-05T21:57:39+09:00",
+        },
+    ],
+    "normalList": [],
+}
+
 
 class VixIndexTests(unittest.TestCase):
     def setUp(self):
@@ -778,6 +839,10 @@ class VixIndexTests(unittest.TestCase):
                 r.json = mock.Mock(return_value=_poll_payload(code))
             elif "marketindex/energy" in url:
                 r.json = mock.Mock(return_value=OIL_LIST)
+            elif "marketindex/standardInterest" in url:
+                r.json = mock.Mock(return_value=STANDARD_INTEREST_LIST)
+            elif "marketindex/exchange" in url:
+                r.json = mock.Mock(return_value=EXCHANGE_LIST)
             else:
                 r.text = ""
             return r
@@ -790,6 +855,7 @@ class VixIndexTests(unittest.TestCase):
             [
                 "vix", "hy-oas", "vkospi", "kospi", "kosdaq", "fut", "nasdaq", "dow",
                 "sp500-fut", "nasdaq-fut", "dow-fut", "wti", "brent", "dubai",
+                "bok-rate", "fed-rate", "usd-krw", "eur-krw", "jpy-krw",
             ],
         )
         vix = next(row for row in payload["indices"] if row["key"] == "vix")
@@ -835,6 +901,23 @@ class VixIndexTests(unittest.TestCase):
         self.assertEqual(dubai["direction"], "down")
         self.assertAlmostEqual(dubai["change"], -0.08)
         self.assertAlmostEqual(dubai["change_pct"], -0.09)
+        bok = next(row for row in payload["indices"] if row["key"] == "bok-rate")
+        self.assertEqual(bok["label"], "한은")
+        self.assertAlmostEqual(bok["value"], 3.25)
+        self.assertEqual(bok["direction"], "up")
+        self.assertAlmostEqual(bok["change"], 0.25)
+        self.assertEqual(bok["unit"], "%")
+        self.assertEqual(bok["next_release"], "2027-01-14")
+        fed = next(row for row in payload["indices"] if row["key"] == "fed-rate")
+        self.assertEqual(fed["label"], "연준")
+        self.assertAlmostEqual(fed["value"], 4.0)
+        self.assertEqual(fed["direction"], "flat")
+        usd = next(row for row in payload["indices"] if row["key"] == "usd-krw")
+        self.assertEqual(usd["label"], "달러")
+        self.assertAlmostEqual(usd["value"], 1320.0)
+        self.assertEqual(usd["direction"], "down")
+        self.assertAlmostEqual(usd["change"], -1.0)
+        self.assertAlmostEqual(usd["change_pct"], -0.08)
 
     @mock.patch("utils.market_indices.requests.get")
     def test_fetch_us_future_uses_chart_previous_close_fallback(self, mock_get):
@@ -905,6 +988,35 @@ class VixIndexTests(unittest.TestCase):
         self.assertAlmostEqual(rows[2]["change"], -0.08)
 
     @mock.patch("utils.market_indices.requests.get")
+    def test_fetch_central_bank_rates(self, mock_get):
+        resp = mock.Mock()
+        resp.raise_for_status = mock.Mock()
+        resp.json = mock.Mock(return_value=STANDARD_INTEREST_LIST)
+        mock_get.return_value = resp
+        rows = _fetch_central_bank_rates()
+        self.assertEqual([r["key"] for r in rows], ["bok-rate", "fed-rate"])
+        self.assertAlmostEqual(rows[0]["value"], 3.25)
+        self.assertAlmostEqual(rows[0]["change"], 0.25)
+        self.assertIsNone(rows[0].get("change_pct"))
+        self.assertEqual(rows[0]["as_of"], "2026-11-26")
+        self.assertEqual(rows[1]["direction"], "flat")
+        self.assertEqual(rows[1]["next_release"], "2026-12-10")
+
+    @mock.patch("utils.market_indices.requests.get")
+    def test_fetch_exchange_rates(self, mock_get):
+        resp = mock.Mock()
+        resp.raise_for_status = mock.Mock()
+        resp.json = mock.Mock(return_value=EXCHANGE_LIST)
+        mock_get.return_value = resp
+        rows = _fetch_exchange_rates()
+        self.assertEqual([r["key"] for r in rows], ["usd-krw", "eur-krw", "jpy-krw"])
+        self.assertAlmostEqual(rows[0]["value"], 1320.0)
+        self.assertEqual(rows[0]["direction"], "down")
+        self.assertAlmostEqual(rows[1]["value"], 1429.23)
+        self.assertEqual(rows[1]["direction"], "up")
+        self.assertEqual(rows[2]["unit"], "KRW")
+
+    @mock.patch("utils.market_indices.requests.get")
     def test_oil_index_on_date(self, mock_get):
         resp = mock.Mock()
         resp.raise_for_status = mock.Mock()
@@ -967,6 +1079,10 @@ class IndexCacheServeTests(unittest.TestCase):
                 r.json = mock.Mock(return_value=VKOSPI_LIVE)
             elif "marketindex/energy" in url:
                 r.json = mock.Mock(return_value=OIL_LIST)
+            elif "marketindex/standardInterest" in url:
+                r.json = mock.Mock(return_value=STANDARD_INTEREST_LIST)
+            elif "marketindex/exchange" in url:
+                r.json = mock.Mock(return_value=EXCHANGE_LIST)
             elif ".IXIC" in url or ".DJI" in url:
                 r.json = mock.Mock(return_value={
                     "closePrice": "1",
@@ -977,6 +1093,13 @@ class IndexCacheServeTests(unittest.TestCase):
             elif "api/realtime" in url:
                 code = url.rsplit(":", 1)[-1]
                 r.json = mock.Mock(return_value=_poll_payload(code))
+            elif "query1.finance.yahoo.com" in url:
+                r.json = mock.Mock(return_value={"chart": {"result": [{
+                    "meta": {
+                        "regularMarketPrice": 5000,
+                        "previousClose": 4990,
+                    }
+                }]}})
             else:
                 r.text = ""
             return r

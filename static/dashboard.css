@@ -264,6 +264,10 @@ html.mode-real .mi-group-oil,
 body.mode-real .mi-group-oil { border-color: #92400e; }
 html.mode-real .mi-group-oil .mi-group-label,
 body.mode-real .mi-group-oil .mi-group-label { background: #92400e !important; }
+html.mode-real .mi-group-rates,
+body.mode-real .mi-group-rates { border-color: #0f766e; }
+html.mode-real .mi-group-rates .mi-group-label,
+body.mode-real .mi-group-rates .mi-group-label { background: #0f766e !important; }
 
 html.mode-real .market-index-item,
 body.mode-real .market-index-item {
@@ -1405,6 +1409,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mi-group-vol .mi-group-label { color: #cbd5e1; background: rgba(148, 163, 184, 0.14); }
 .mi-group-oil { border-color: rgba(251, 191, 36, 0.35); }
 .mi-group-oil .mi-group-label { color: #fcd34d; background: rgba(251, 191, 36, 0.14); }
+.mi-group-rates { border-color: rgba(45, 212, 191, 0.35); }
+.mi-group-rates .mi-group-label { color: #5eead4; background: rgba(45, 212, 191, 0.14); }
 .mi-group-body {
   display: flex;
   flex-direction: column;

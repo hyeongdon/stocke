@@ -7716,7 +7716,7 @@ async def ladder_preview_api(price: int, budget: int, step_pct: float = 5.0, max
 
     if price <= 0 or budget <= 0:
         raise HTTPException(status_code=400, detail="가격·예산을 입력하세요")
-    mode = alloc_mode if alloc_mode in ("equal", "grow") else "equal"
+    mode = alloc_mode if alloc_mode in ("equal", "grow", "shrink") else "equal"
     return {"rows": ladder_preview(
         price, budget, step_pct, max(1, min(20, max_steps)), mode, alloc_ratio,
         first_boost, first_boost_pct,

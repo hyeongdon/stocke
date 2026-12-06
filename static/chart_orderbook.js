@@ -14,10 +14,10 @@ const INTERVAL_BARS = {
   '1MO': 120,  // 약 10년
 };
 const MA_COLORS = {
-  ma5: '#ef4444',
-  ma20: '#facc15',
-  ma60: '#a78bfa',
-  ma120: '#94a3b8',
+  ma5: '#ef4444',   /* 빨강 */
+  ma20: '#eab308',  /* 노랑(골드) */
+  ma60: '#2563eb',  /* 파랑 — 20선·Williams %R과 구분 */
+  ma120: '#a855f7', /* 보라 */
 };
 const MA_WIDTHS = {
   ma5: 2,
@@ -2196,7 +2196,21 @@ function onSearchKey(e) {
   }
 }
 
+function applyMaLegendColors() {
+  document.querySelectorAll('[data-ma-swatch]').forEach((el) => {
+    const key = el.dataset.maSwatch;
+    const color = MA_COLORS[key];
+    if (!color) return;
+    el.style.setProperty('--ma-swatch', color);
+  });
+  document.querySelectorAll('.cob-ma input[data-ma]').forEach((input) => {
+    const color = MA_COLORS[input.dataset.ma];
+    if (color) input.style.accentColor = color;
+  });
+}
+
 function bindEvents() {
+  applyMaLegendColors();
   $('btnLoad')?.addEventListener('click', () => resolveAndLoad($('codeSearch')?.value));
   $('btnRefresh')?.addEventListener('click', () => {
     const p = activePanel();

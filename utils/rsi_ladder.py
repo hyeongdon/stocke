@@ -56,7 +56,8 @@ DEFAULT_PROFILE: Dict[str, Any] = {
     "gc_near_pct": 2.0,
     "step_pct": 5.0,
     "max_steps": 10,
-    "alloc_mode": "equal",        # equal=차수마다 같은 금액 / grow=다음 차수가 이전의 alloc_ratio 배
+    # equal=균등 / grow=아래로 많이(피라미드) / shrink=위에 많이(역피라미드)
+    "alloc_mode": "equal",
     "alloc_ratio": 1.2,
     "first_boost": False,         # True면 1차가 총액의 first_boost_pct%
     "first_boost_pct": 20.0,
@@ -255,7 +256,7 @@ def merge_profile(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     p["step_pct"] = max(0.5, min(50.0, float(p["step_pct"])))
     p["alloc_ratio"] = round(max(1.05, min(3.0, float(p["alloc_ratio"]))), 2)
     p["first_boost_pct"] = round(max(5.0, min(80.0, float(p["first_boost_pct"]))), 1)
-    if p["alloc_mode"] not in ("equal", "grow"):
+    if p["alloc_mode"] not in ("equal", "grow", "shrink"):
         p["alloc_mode"] = "equal"
     if p["entry_mode"] not in ("auto", "manual", "price"):
         p["entry_mode"] = "auto"
@@ -265,8 +266,9 @@ def merge_profile(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 
 def step_amounts(budget: int, steps: int, mode: str = "equal", ratio: float = 1.2,
                  first_boost: bool = False, first_boost_pct: float = 20.0) -> List[int]:
-    """차수별 예산. 균등은 총액//차수, 증가는 이전 차수의 ratio배(합 = 총액).
+    """차수별 예산. 균등은 총액//차수, grow/shrink는 직전 대비 ratio배(합 = 총액).
 
+    grow: 차수가 오를수록 커짐(피라미드). shrink: 차수가 오를수록 작아짐(역피라미드).
     first_boost면 1차가 총액의 first_boost_pct%이고, 나머지를 같은 방식으로 나눈다.
     """
     n = max(1, int(steps))
@@ -282,10 +284,14 @@ def step_amounts(budget: int, steps: int, mode: str = "equal", ratio: float = 1.
 def _split_amounts(budget: int, steps: int, mode: str, ratio: float) -> List[int]:
     n = max(1, int(steps))
     budget = max(0, int(budget))
-    grow = mode == "grow" and float(ratio) > 1.0 and n > 1
-    if not grow:
+    r = float(ratio)
+    geometric = mode in ("grow", "shrink") and r > 1.0 and n > 1
+    if not geometric:
         return [budget // n] * n
-    weights = [float(ratio) ** i for i in range(n)]
+    if mode == "shrink":
+        weights = [r ** (n - 1 - i) for i in range(n)]
+    else:
+        weights = [r ** i for i in range(n)]
     total_w = sum(weights)
     out = [int(budget * w / total_w) for w in weights]
     out[-1] += budget - sum(out)
