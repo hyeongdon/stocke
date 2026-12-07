@@ -17,6 +17,7 @@ from core.config import Config
 from notifications.condition_alert import filter_conditions
 from notifications.telegram_notifier import TelegramNotifier
 from utils.datetime_kst import now_kst
+from utils.public_urls import analysis_chart_reply_markup, analysis_chart_url
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +100,16 @@ def build_entry_message(
     values = values or {}
     name = stock_name or str(values.get("302") or "").strip() or stock_code
     ts = now_kst().strftime("%Y-%m-%d %H:%M:%S")
-    return (
-        f"🔔 조건식 편입\n"
-        f"조건: {condition_name}\n"
-        f"종목: {name}({stock_code})\n"
-        f"시각: {ts}"
-    )
+    lines = [
+        "🔔 조건식 편입",
+        f"조건: {condition_name}",
+        f"종목: {name}({stock_code})",
+        f"시각: {ts}",
+    ]
+    chart = analysis_chart_url(stock_code)
+    if chart:
+        lines.append(f"차트: {chart}")
+    return "\n".join(lines)
 
 
 class ConditionRealtimeAlerter:
@@ -268,7 +273,12 @@ class ConditionRealtimeAlerter:
         msg = build_entry_message(
             condition_name, stock_code, stock_name=name, values=values,
         )
-        ok = self.notifier.send_message(msg, notification_key="condition.realtime")
+        markup = analysis_chart_reply_markup(stock_code)
+        ok = self.notifier.send_message(
+            msg,
+            reply_markup=markup,
+            notification_key="condition.realtime",
+        )
         logger.info(
             f"실시간 편입 알림 {'성공' if ok else '실패'}: {condition_name} {name or stock_code}({stock_code})"
         )

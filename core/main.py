@@ -2649,11 +2649,10 @@ def sync_holdings_into_favorites(
     username: str,
     holding_items: Dict[str, str],
 ) -> int:
-    """보유 종목을 '보유종목' 폴더 즐겨찾기에 반영. 추가·미분류 이동 건수 반환.
+    """보유 종목을 '보유종목' 폴더 즐겨찾기에 반영. 추가·이동 건수 반환.
 
     - 없으면 추가
-    - 미분류(folder_id NULL)면 보유종목 폴더로 이동
-    - 다른 폴더에 있으면 그대로 둠
+    - 이미 즐겨찾기에 있으면(다른 폴더 포함) 보유종목 폴더로 이동
     - 보유가 없어도 '보유종목' 기본 폴더는 항상 만든다
     """
     folder = ensure_holdings_favorite_folder(db, username)
@@ -2669,7 +2668,7 @@ def sync_holdings_into_favorites(
             if name and not (row.stock_name or "").strip():
                 row.stock_name = name
                 changed_row = True
-            if row.folder_id is None:
+            if row.folder_id != folder.id:
                 row.folder_id = folder.id
                 changed_row = True
             if changed_row:

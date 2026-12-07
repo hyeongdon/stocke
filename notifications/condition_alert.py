@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Tuple
 
 from core.config import Config
 from utils.datetime_kst import now_kst
+from utils.public_urls import analysis_chart_url
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,11 @@ def build_message(condition_results: List[Tuple[Dict, List[Dict]]], max_stocks: 
             for s in stocks[:max_stocks]:
                 stock_name = s.get("stock_name", "이름없음")
                 code = s.get("stock_code", "")
-                lines.append(f"  - {stock_name}({code})")
+                chart = analysis_chart_url(code)
+                if chart:
+                    lines.append(f"  - {stock_name}({code})\n    차트: {chart}")
+                else:
+                    lines.append(f"  - {stock_name}({code})")
             if len(stocks) > max_stocks:
                 lines.append(f"  - ... 외 {len(stocks) - max_stocks}개")
             stock_text = "\n".join(lines)

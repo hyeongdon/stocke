@@ -90,16 +90,16 @@ def test_sync_holdings_creates_folder_and_favorites(fav_db, monkeypatch):
     db.refresh(favs["005930"])
     assert favs["005930"].folder_id == folders[0].id
 
-    # 다른 폴더에 있으면 유지
+    # 다른 폴더에 있어도 보유 중이면 보유종목으로 모은다
     other = AnalysisFavoriteFolder(username="alice", name="관심", sort_order=1)
     db.add(other)
     db.commit()
     favs["000660"].folder_id = other.id
     db.commit()
     again = main.sync_holdings_into_favorites(db, "alice", items)
-    assert again == 0
+    assert again == 1
     db.refresh(favs["000660"])
-    assert favs["000660"].folder_id == other.id
+    assert favs["000660"].folder_id == folders[0].id
 
 
 def test_holdings_folder_exists_by_default_even_without_holdings(fav_db):

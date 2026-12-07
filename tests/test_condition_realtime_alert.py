@@ -41,24 +41,34 @@ def test_parse_real_items_nested():
 
 
 def test_build_entry_message():
-    text = build_entry_message(
-        "1592매매",
-        "001720",
-        stock_name="신영증권",
-        values={"10": "10000", "11": "500", "12": "5.2"},
-    )
+    with patch(
+        "notifications.condition_realtime_alert.analysis_chart_url",
+        return_value="https://example.test/analysis?view=chart&code=001720",
+    ):
+        text = build_entry_message(
+            "1592매매",
+            "001720",
+            stock_name="신영증권",
+            values={"10": "10000", "11": "500", "12": "5.2"},
+        )
     assert "1592매매" in text
     assert "신영증권" in text
     assert "001720" in text
     assert "조건식 편입" in text
+    assert "차트: https://example.test/analysis?view=chart&code=001720" in text
     assert "시세" not in text
     assert "10000" not in text
     assert "5.2%" not in text
 
 
 def test_build_entry_message_falls_back_to_code():
-    text = build_entry_message("1592매매", "382800")
+    with patch(
+        "notifications.condition_realtime_alert.analysis_chart_url",
+        return_value=None,
+    ):
+        text = build_entry_message("1592매매", "382800")
     assert "종목: 382800(382800)" in text
+    assert "차트:" not in text
 
 
 def test_resolve_stock_name_from_ka10001():
@@ -122,8 +132,8 @@ def test_snapshot_stocks_get_one_time_alert():
     alerter._market_block = lambda: None
     sent = []
 
-    def capture(msg, notification_key=None):
-        sent.append((msg, notification_key))
+    def capture(msg, parse_mode=None, reply_markup=None, notification_key=None):
+        sent.append((msg, notification_key, reply_markup))
         return True
 
     alerter.notifier.send_message = capture
@@ -150,7 +160,9 @@ def test_snapshot_alert_deferred_outside_market_hours():
     alerter._seq_to_name["16"] = "2060돌파임박"
     alerter._market_block = lambda: "장 마감 후 (16:00) — 알림 미전송"
     sent = []
-    alerter.notifier.send_message = lambda msg, notification_key=None: sent.append(msg) or True
+    alerter.notifier.send_message = (
+        lambda msg, parse_mode=None, reply_markup=None, notification_key=None: sent.append(msg) or True
+    )
 
     asyncio.run(alerter._ingest_snapshot_stocks("16", [{"9001": "017370", "302": "우신시스템"}]))
     assert sent == []
