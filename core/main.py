@@ -2555,9 +2555,167 @@ def _analysis_folder_payload(row: AnalysisFavoriteFolder) -> Dict[str, Any]:
     }
 
 
+HOLDINGS_FAVORITE_FOLDER_NAME = "보유종목"
+_LEGACY_HOLDINGS_FAVORITE_FOLDER_NAMES = ("보유",)
+
+
+def _favorite_stock_code(raw: Any) -> Optional[str]:
+    code = KiwoomAPI.normalize_stock_code(str(raw or "").strip())
+    if not re.fullmatch(r"\d{6}", code or ""):
+        return None
+    return code
+
+
+def collect_holding_favorite_items_from_positions(db: Session) -> Dict[str, str]:
+    """현재 계좌 모드의 HOLDING 포지션 → {code: name}."""
+    mode = get_account_mode()
+    rows = (
+        db.query(Position)
+        .filter(Position.status == "HOLDING", Position.account_mode == mode)
+        .all()
+    )
+    out: Dict[str, str] = {}
+    for pos in rows:
+        if int(pos.buy_quantity or 0) <= 0:
+            continue
+        code = _favorite_stock_code(pos.stock_code)
+        if not code:
+            continue
+        out[code] = (pos.stock_name or "").strip()
+    return out
+
+
+def collect_holding_favorite_items_from_balance(balance_data: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """키움 잔고 보유목록 → {code: name}."""
+    out: Dict[str, str] = {}
+    for h in _active_holdings((balance_data or {}).get("stk_acnt_evlt_prst") or []):
+        if not isinstance(h, dict):
+            continue
+        code = _favorite_stock_code(h.get("stk_cd") or h.get("code"))
+        if not code:
+            continue
+        out[code] = str(h.get("stk_nm") or h.get("stock_name") or "").strip()
+    return out
+
+
+def ensure_holdings_favorite_folder(db: Session, username: str) -> AnalysisFavoriteFolder:
+    """기본 '보유종목' 폴더 보장. 예전 '보유' 폴더가 있으면 이름을 승계."""
+    folder = (
+        db.query(AnalysisFavoriteFolder)
+        .filter(
+            AnalysisFavoriteFolder.username == username,
+            AnalysisFavoriteFolder.name == HOLDINGS_FAVORITE_FOLDER_NAME,
+        )
+        .one_or_none()
+    )
+    if folder is None:
+        for legacy_name in _LEGACY_HOLDINGS_FAVORITE_FOLDER_NAMES:
+            legacy = (
+                db.query(AnalysisFavoriteFolder)
+                .filter(
+                    AnalysisFavoriteFolder.username == username,
+                    AnalysisFavoriteFolder.name == legacy_name,
+                )
+                .one_or_none()
+            )
+            if legacy is not None:
+                legacy.name = HOLDINGS_FAVORITE_FOLDER_NAME
+                folder = legacy
+                break
+    if folder is None:
+        folder = AnalysisFavoriteFolder(
+            username=username,
+            name=HOLDINGS_FAVORITE_FOLDER_NAME,
+            sort_order=0,
+        )
+        db.add(folder)
+        db.flush()
+        # 기본 폴더를 맨 앞에 두기 위해 기존 폴더 sort_order를 한 칸씩 민다
+        others = (
+            db.query(AnalysisFavoriteFolder)
+            .filter(
+                AnalysisFavoriteFolder.username == username,
+                AnalysisFavoriteFolder.id != folder.id,
+            )
+            .all()
+        )
+        for other in others:
+            other.sort_order = int(other.sort_order or 0) + 1
+    return folder
+
+
+def sync_holdings_into_favorites(
+    db: Session,
+    username: str,
+    holding_items: Dict[str, str],
+) -> int:
+    """보유 종목을 '보유종목' 폴더 즐겨찾기에 반영. 추가·미분류 이동 건수 반환.
+
+    - 없으면 추가
+    - 미분류(folder_id NULL)면 보유종목 폴더로 이동
+    - 다른 폴더에 있으면 그대로 둠
+    - 보유가 없어도 '보유종목' 기본 폴더는 항상 만든다
+    """
+    folder = ensure_holdings_favorite_folder(db, username)
+    existing = {
+        row.stock_code: row
+        for row in db.query(AnalysisFavorite).filter(AnalysisFavorite.username == username).all()
+    }
+    touched = 0
+    for code, name in holding_items.items():
+        row = existing.get(code)
+        if row is not None:
+            changed_row = False
+            if name and not (row.stock_name or "").strip():
+                row.stock_name = name
+                changed_row = True
+            if row.folder_id is None:
+                row.folder_id = folder.id
+                changed_row = True
+            if changed_row:
+                touched += 1
+            continue
+        row = AnalysisFavorite(
+            username=username,
+            stock_code=code,
+            stock_name=name or "",
+            folder_id=folder.id,
+        )
+        db.add(row)
+        existing[code] = row
+        touched += 1
+    db.commit()
+    return touched
+
+
+async def sync_account_holdings_into_favorites(db: Session, username: str) -> int:
+    """포지션 + 키움 잔고 보유를 즐겨찾기(보유종목 폴더)에 반영."""
+    items = collect_holding_favorite_items_from_positions(db)
+    try:
+        token_valid = bool(kiwoom_api.token_manager.get_valid_token())
+        if token_valid:
+            account_number = (
+                config.KIWOOM_MOCK_ACCOUNT_NUMBER
+                if config.KIWOOM_USE_MOCK_ACCOUNT
+                else config.KIWOOM_ACCOUNT_NUMBER
+            )
+            balance = await kiwoom_api.get_account_balance(account_number)
+            items.update(collect_holding_favorite_items_from_balance(balance))
+    except Exception as e:
+        logger.warning(f"즐겨찾기 보유종목 동기화 — 잔고 조회 생략: {e}")
+    added = sync_holdings_into_favorites(db, username, items)
+    if added:
+        logger.info(f"즐겨찾기 보유종목 동기화 — {username}: +{added}건")
+    return added
+
+
 @app.get("/api/analysis/preferences")
-def get_analysis_preferences(request: Request, db: Session = Depends(get_db)):
+async def get_analysis_preferences(request: Request, db: Session = Depends(get_db)):
     username = _analysis_username(request)
+    try:
+        await sync_account_holdings_into_favorites(db, username)
+    except Exception as e:
+        logger.warning(f"즐겨찾기 보유종목 자동 반영 실패: {e}")
     folders = (
         db.query(AnalysisFavoriteFolder)
         .filter(AnalysisFavoriteFolder.username == username)
@@ -2652,6 +2810,8 @@ def delete_analysis_favorite_folder(
     username = _analysis_username(request)
     row = _analysis_folder_for_user(db, username, folder_id)
     assert row is not None
+    if row.name == HOLDINGS_FAVORITE_FOLDER_NAME:
+        raise HTTPException(status_code=400, detail="기본 '보유종목' 폴더는 삭제할 수 없습니다")
     db.query(AnalysisFavorite).filter(
         AnalysisFavorite.username == username,
         AnalysisFavorite.folder_id == folder_id,

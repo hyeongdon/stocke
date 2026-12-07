@@ -268,6 +268,14 @@ html.mode-real .mi-group-rates,
 body.mode-real .mi-group-rates { border-color: #0f766e; }
 html.mode-real .mi-group-rates .mi-group-label,
 body.mode-real .mi-group-rates .mi-group-label { background: #0f766e !important; }
+html.mode-real .mi-group-housing,
+body.mode-real .mi-group-housing { border-color: #334155; }
+html.mode-real .mi-group-housing .mi-group-label,
+body.mode-real .mi-group-housing .mi-group-label { background: #334155 !important; }
+html.mode-real .mi-group-other,
+body.mode-real .mi-group-other { border-color: #475569; }
+html.mode-real .mi-group-other .mi-group-label,
+body.mode-real .mi-group-other .mi-group-label { background: #475569 !important; }
 
 html.mode-real .market-index-item,
 body.mode-real .market-index-item {
@@ -1411,6 +1419,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mi-group-oil .mi-group-label { color: #fcd34d; background: rgba(251, 191, 36, 0.14); }
 .mi-group-rates { border-color: rgba(45, 212, 191, 0.35); }
 .mi-group-rates .mi-group-label { color: #5eead4; background: rgba(45, 212, 191, 0.14); }
+.mi-group-housing { border-color: rgba(148, 163, 184, 0.4); }
+.mi-group-housing .mi-group-label { color: #e2e8f0; background: rgba(100, 116, 139, 0.28); }
+.mi-group-other { border-color: rgba(148, 163, 184, 0.28); }
+.mi-group-other .mi-group-label { color: #cbd5e1; background: rgba(148, 163, 184, 0.14); }
 .mi-group-body {
   display: flex;
   flex-direction: column;
@@ -1421,12 +1433,31 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .mi-group .market-index-item {
   width: 100%;
   box-sizing: border-box;
-  flex-wrap: wrap;
-  white-space: normal;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   row-gap: 2px;
   background: transparent;
   border-color: transparent;
   padding: 2px 2px;
+  min-width: 0;
+}
+.mi-group .market-index-item .mi-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mi-group .market-index-item .mi-value,
+.mi-group .market-index-item .mi-delta {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.mi-group .market-index-item .mi-mini-chart {
+  width: 64px;
+  height: 22px;
+  flex: 0 1 64px;
+  min-width: 40px;
+  max-width: 96px;
 }
 .mi-group-body > .market-index-item + .market-index-item:not([class*="mood-"]) {
   margin-top: 2px;

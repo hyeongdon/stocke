@@ -1474,9 +1474,14 @@ function folderGroups(favs) {
     else uncategorized.items.push(f);
   });
   const groups = state.folders.map((f) => byId.get(f.id));
-  groups.push(uncategorized);
   const q = String(state.favFilter || '').trim();
-  if (q) return groups.filter((g) => g.items.length);
+  if (q) {
+    const matched = groups.filter((g) => g.items.length);
+    if (uncategorized.items.length) matched.push(uncategorized);
+    return matched;
+  }
+  // 미분류가 비어 있으면 숨김 — 기본 '보유종목' 폴더만 있어도 보이게
+  if (uncategorized.items.length) groups.push(uncategorized);
   return groups;
 }
 
@@ -1585,17 +1590,22 @@ function renderFavorites() {
 
   if (!list) return;
   const favs = filteredFavorites();
-  if (!state.favorites.length) {
+  const groups = folderGroups(favs);
+  if (!state.favorites.length && !state.folders.length) {
     state.activeFolderId = null;
     list.innerHTML = `<div class="cob-fav-empty">기본적분석에서 ★로 추가하거나<br>+ 로 폴더를 만드세요</div>`;
     return;
   }
-  if (!favs.length) {
+  if (!favs.length && String(state.favFilter || '').trim()) {
     list.innerHTML = `<div class="cob-fav-empty">검색 결과 없음</div>`;
     return;
   }
+  if (!groups.length) {
+    state.activeFolderId = null;
+    list.innerHTML = `<div class="cob-fav-empty">기본적분석에서 ★로 추가하거나<br>+ 로 폴더를 만드세요</div>`;
+    return;
+  }
 
-  const groups = folderGroups(favs);
   if (isMobileFavLayout()) {
     const active = resolveActiveFolder(groups);
     if (active) {
