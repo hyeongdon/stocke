@@ -4,12 +4,13 @@
 독립 실행 스크립트(scripts/condition_telegram_alert.py)와
 웹 대시보드(core/main.py의 /telegram/send-now)에서 동일하게 재사용한다.
 """
+import html
 import logging
 from typing import Dict, List, Optional, Tuple
 
 from core.config import Config
 from utils.datetime_kst import now_kst
-from utils.public_urls import analysis_chart_url
+from utils.public_urls import analysis_chart_go_url
 
 logger = logging.getLogger(__name__)
 
@@ -38,19 +39,23 @@ def build_message(condition_results: List[Tuple[Dict, List[Dict]]], max_stocks: 
     blocks = []
 
     for idx, (cond, stocks) in enumerate(condition_results, 1):
-        name = cond.get("condition_name", "이름없음")
-        cond_id = cond.get("condition_id", cond.get("api_id", "-"))
+        name = html.escape(str(cond.get("condition_name", "이름없음")))
+        cond_id = html.escape(str(cond.get("condition_id", cond.get("api_id", "-"))))
 
         if not stocks:
             stock_text = "  - (해당 종목 없음)"
         else:
             lines = []
             for s in stocks[:max_stocks]:
-                stock_name = s.get("stock_name", "이름없음")
-                code = s.get("stock_code", "")
-                chart = analysis_chart_url(code)
+                stock_name = html.escape(str(s.get("stock_name", "이름없음")))
+                code = html.escape(str(s.get("stock_code", "")))
+                chart = analysis_chart_go_url(s.get("stock_code", ""))
                 if chart:
-                    lines.append(f"  - {stock_name}({code})\n    차트: {chart}")
+                    # HTML 링크로 표시 — raw URL 숨김
+                    lines.append(
+                        f"  - {stock_name}({code}) "
+                        f'<a href="{html.escape(chart, quote=True)}">[바로가기]</a>'
+                    )
                 else:
                     lines.append(f"  - {stock_name}({code})")
             if len(stocks) > max_stocks:
@@ -59,7 +64,7 @@ def build_message(condition_results: List[Tuple[Dict, List[Dict]]], max_stocks: 
 
         blocks.append(f"{idx}. [{cond_id}] {name} ({len(stocks)}종목)\n{stock_text}")
 
-    header = f"📊 조건식 조회 결과 ({len(condition_results)}개 조건식)\n기준시각: {now}"
+    header = f"📊 조건식 조회 결과 ({len(condition_results)}개 조건식)\n기준시각: {html.escape(now)}"
     body = "\n\n".join(blocks) if blocks else "조건식이 없습니다."
     return f"{header}\n\n{body}"
 
@@ -145,8 +150,10 @@ async def send_condition_alert(
 
     message = build_message(results, max_stocks)
     if alert_name:
-        message = f"🔔 {alert_name}\n\n{message}"
-    ok = notifier.send_message(message, notification_key=notification_key)
+        message = f"🔔 {html.escape(str(alert_name))}\n\n{message}"
+    ok = notifier.send_message(
+        message, parse_mode="HTML", notification_key=notification_key,
+    )
     return {
         "sent": ok,
         "condition_count": len(results),

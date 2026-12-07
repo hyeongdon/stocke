@@ -1286,6 +1286,12 @@ async def login_page(request: Request):
     return FileResponse(os.path.join(static_dir, "login.html"))
 
 
+@app.get("/go/chart")
+async def go_chart_page():
+    """텔레그램용 차트 바로가기 — 로그인 없이 Chrome/외부 브라우저 유도."""
+    return FileResponse(os.path.join(static_dir, "go_chart.html"))
+
+
 @app.post("/auth/login")
 async def auth_login(body: LoginRequest, request: Request):
     """아이디/비밀번호 검증 후 세션 발급 (기본 6시간)."""

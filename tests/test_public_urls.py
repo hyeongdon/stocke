@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from utils.public_urls import (
+    analysis_chart_go_url,
     analysis_chart_path,
     analysis_chart_reply_markup,
     analysis_chart_url,
@@ -31,12 +32,16 @@ def test_analysis_chart_url_uses_account_site_origin():
             analysis_chart_url("005930")
             == "https://hyungdon.store/analysis?view=chart&code=005930"
         )
+        assert (
+            analysis_chart_go_url("005930")
+            == "https://hyungdon.store/go/chart?code=005930"
+        )
         markup = analysis_chart_reply_markup("005930")
         assert markup == {
             "inline_keyboard": [[
                 {
-                    "text": "분석 차트 열기",
-                    "url": "https://hyungdon.store/analysis?view=chart&code=005930",
+                    "text": "📊 바로가기",
+                    "url": "https://hyungdon.store/go/chart?code=005930",
                 }
             ]]
         }

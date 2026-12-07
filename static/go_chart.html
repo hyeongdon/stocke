@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>차트 바로가기</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #1a222d;
+      --text: #e8eef6;
+      --muted: #93a0b0;
+      --accent: #3b82f6;
+      --chrome: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      background:
+        radial-gradient(ellipse at top, rgba(59, 130, 246, 0.18), transparent 55%),
+        var(--bg);
+      color: var(--text);
+    }
+    .card {
+      width: min(420px, 100%);
+      background: var(--card);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 16px;
+      padding: 28px 22px;
+      text-align: center;
+    }
+    .ico { font-size: 36px; line-height: 1; margin-bottom: 10px; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 700; }
+    .code {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .actions { display: grid; gap: 10px; }
+    a.btn {
+      display: block;
+      text-decoration: none;
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-size: 15px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+    a.chrome {
+      background: var(--chrome);
+      color: #1a1305;
+    }
+    a.stay {
+      background: rgba(59, 130, 246, 0.18);
+      color: #dbeafe;
+      border-color: rgba(59, 130, 246, 0.45);
+    }
+    .hint {
+      margin: 16px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="ico" aria-hidden="true">📊</div>
+    <h1>차트 바로가기</h1>
+    <p class="code" id="codeLabel">종목 확인 중…</p>
+    <div class="actions">
+      <a class="btn chrome" id="chromeBtn" href="#">Chrome으로 열기</a>
+      <a class="btn stay" id="stayBtn" href="#">이 화면에서 열기</a>
+    </div>
+    <p class="hint">
+      텔레그램 내부 브라우저에서는 로그인이 풀릴 수 있습니다.
+      Chrome(또는 기본 브라우저)으로 열면 기존 로그인 세션을 그대로 씁니다.
+    </p>
+  </div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      let code = String(params.get("code") || "").trim().toUpperCase();
+      if (code.startsWith("A")) code = code.slice(1);
+      if (/^\d{1,6}$/.test(code)) code = code.padStart(6, "0");
+      else code = "";
+
+      const targetPath = code
+        ? "/analysis?view=chart&code=" + encodeURIComponent(code)
+        : "/analysis?view=chart";
+      const targetUrl = location.origin + targetPath;
+
+      const codeLabel = document.getElementById("codeLabel");
+      const chromeBtn = document.getElementById("chromeBtn");
+      const stayBtn = document.getElementById("stayBtn");
+      codeLabel.textContent = code ? ("종목코드 " + code) : "차트 화면";
+      stayBtn.href = targetPath;
+
+      const hostPath = location.host + targetPath;
+      const ua = navigator.userAgent || "";
+      const isAndroid = /Android/i.test(ua);
+      const isIOS = /iPhone|iPad|iPod/i.test(ua);
+
+      if (isAndroid) {
+        chromeBtn.href =
+          "intent://" + hostPath +
+          "#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=" +
+          encodeURIComponent(targetUrl) + ";end";
+      } else if (isIOS) {
+        // https → googlechromes://
+        chromeBtn.href = "googlechromes://" + hostPath;
+      } else {
+        chromeBtn.href = targetUrl;
+        chromeBtn.textContent = "브라우저로 열기";
+      }
+
+      // 텔레그램 인앱에서 들어오면 Chrome 시도 후, 실패 시 안내만 남김
+      const fromTg = /Telegram/i.test(ua);
+      if (fromTg && (isAndroid || isIOS)) {
+        setTimeout(function () {
+          location.href = chromeBtn.href;
+        }, 120);
+      }
+    })();
+  </script>
+</body>
+</html>

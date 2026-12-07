@@ -41,32 +41,25 @@ def test_parse_real_items_nested():
 
 
 def test_build_entry_message():
-    with patch(
-        "notifications.condition_realtime_alert.analysis_chart_url",
-        return_value="https://example.test/analysis?view=chart&code=001720",
-    ):
-        text = build_entry_message(
-            "1592매매",
-            "001720",
-            stock_name="신영증권",
-            values={"10": "10000", "11": "500", "12": "5.2"},
-        )
+    text = build_entry_message(
+        "1592매매",
+        "001720",
+        stock_name="신영증권",
+        values={"10": "10000", "11": "500", "12": "5.2"},
+    )
     assert "1592매매" in text
     assert "신영증권" in text
     assert "001720" in text
     assert "조건식 편입" in text
-    assert "차트: https://example.test/analysis?view=chart&code=001720" in text
+    assert "차트:" not in text
+    assert "https://" not in text
     assert "시세" not in text
     assert "10000" not in text
     assert "5.2%" not in text
 
 
 def test_build_entry_message_falls_back_to_code():
-    with patch(
-        "notifications.condition_realtime_alert.analysis_chart_url",
-        return_value=None,
-    ):
-        text = build_entry_message("1592매매", "382800")
+    text = build_entry_message("1592매매", "382800")
     assert "종목: 382800(382800)" in text
     assert "차트:" not in text
 

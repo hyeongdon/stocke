@@ -17,7 +17,7 @@ from core.config import Config
 from notifications.condition_alert import filter_conditions
 from notifications.telegram_notifier import TelegramNotifier
 from utils.datetime_kst import now_kst
-from utils.public_urls import analysis_chart_reply_markup, analysis_chart_url
+from utils.public_urls import analysis_chart_reply_markup
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +106,7 @@ def build_entry_message(
         f"종목: {name}({stock_code})",
         f"시각: {ts}",
     ]
-    chart = analysis_chart_url(stock_code)
-    if chart:
-        lines.append(f"차트: {chart}")
+    # 차트 URL은 본문에 넣지 않음 — 인라인 버튼(📊 바로가기)만 사용
     return "\n".join(lines)
 
 

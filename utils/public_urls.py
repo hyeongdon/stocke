@@ -48,9 +48,27 @@ def analysis_chart_url(stock_code: str) -> Optional[str]:
     return f"{origin}{analysis_chart_path(code)}"
 
 
-def analysis_chart_reply_markup(stock_code: str, *, label: str = "분석 차트 열기") -> Optional[dict]:
-    """텔레그램 URL 인라인 버튼."""
-    url = analysis_chart_url(stock_code)
+def analysis_chart_go_path(stock_code: str) -> str:
+    """텔레그램용 중간 페이지 — Chrome/외부 브라우저 유도."""
+    code = normalize_public_stock_code(stock_code)
+    if not code:
+        return "/go/chart"
+    return f"/go/chart?code={quote(code, safe='')}"
+
+
+def analysis_chart_go_url(stock_code: str) -> Optional[str]:
+    code = normalize_public_stock_code(stock_code)
+    if not code:
+        return None
+    origin = public_site_origin()
+    if not origin:
+        return None
+    return f"{origin}{analysis_chart_go_path(code)}"
+
+
+def analysis_chart_reply_markup(stock_code: str, *, label: str = "📊 바로가기") -> Optional[dict]:
+    """텔레그램 URL 인라인 버튼 (본문에 raw URL 대신 버튼만)."""
+    url = analysis_chart_go_url(stock_code)
     if not url:
         return None
     return {"inline_keyboard": [[{"text": label, "url": url}]]}
