@@ -605,7 +605,9 @@ body.mode-real .analysis-fin-metric .v { color: #0f172a; }
   font-size: 12px;
   color: var(--muted);
 }
-.analysis-chart-status.err { color: var(--down); }
+/* 실전 mode-real --down 은 어두운 차트 배경에서 대비 부족 */
+.analysis-chart-status.err { color: #fecaca; }
+.analysis-chart-status.warn { color: #fde68a; }
 .analysis-chart-canvas {
   display: block;
   width: 100%;

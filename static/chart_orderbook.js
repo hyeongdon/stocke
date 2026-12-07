@@ -911,17 +911,20 @@ class Panel {
     return chart;
   }
 
-  setChartStatus(msg, isErr) {
+  setChartStatus(msg, tone) {
     const el = this.el('chartStatus');
     if (!el) return;
     if (!msg) {
       el.hidden = true;
       el.textContent = '';
+      el.classList.remove('err', 'warn');
       return;
     }
+    const kind = tone === true ? 'err' : (tone === 'warn' || tone === 'err' ? tone : '');
     el.hidden = false;
     el.textContent = msg;
-    el.classList.toggle('err', !!isErr);
+    el.classList.toggle('err', kind === 'err');
+    el.classList.toggle('warn', kind === 'warn');
   }
 
   applyMaVisibility() {
@@ -1024,7 +1027,7 @@ class Panel {
     if (rsiEl) rsiEl.textContent = latest != null ? Number(latest).toFixed(1) : '-';
 
     const warn = payload && payload.warning;
-    this.setChartStatus(warn || '', !!warn);
+    this.setChartStatus(warn || '', warn ? 'warn' : '');
     const hint = this.el('chartHint');
     if (hint) {
       const range = payload.date_range && payload.date_range.length

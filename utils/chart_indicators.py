@@ -244,8 +244,24 @@ def _signal(rows: Sequence[Dict[str, Any]], i: int, start: int, kind: str, value
     }
 
 
-def warmup_warning(display_rows: Sequence[Dict[str, Any]], unit: str, ma_periods: Sequence[int] = MA_PERIODS) -> str:
-    """표시 구간 앞부분에 MA(최장)·%R 이 비면 '봉 부족' 경고 문구."""
+# 키움 일·주·월봉 1페이지 분량 근처. 이보다 조금 많고 최장 MA 미만이면 상장 이력 한계로 본다.
+_SHALLOW_PAGE_BARS = 40
+
+
+def warmup_warning(
+    display_rows: Sequence[Dict[str, Any]],
+    unit: str,
+    ma_periods: Sequence[int] = MA_PERIODS,
+    *,
+    available_bars: Optional[int] = None,
+    history_exhausted: bool = False,
+) -> str:
+    """표시 구간 앞부분에 MA(최장)·%R·RSI 가 비면 경고 문구.
+
+    - 확보 봉 < 최장 MA 이고(상장 이후 이력이 짧거나 키움 이력 끝): '상장 이력 부족'
+    - 확보 봉이 1페이지 수준으로만 짧고 아직 이력 끝이 아님: '봉 부족'(딥적재 전 가능)
+    - 그 외 표시 구간만 비는 경우: 기존 '봉 부족' 워밍업 문구
+    """
     if not display_rows:
         return ""
     ma_max = max(ma_periods)
@@ -258,4 +274,12 @@ def warmup_warning(display_rows: Sequence[Dict[str, Any]], unit: str, ma_periods
         missing.append("RSI")
     if not missing:
         return ""
-    return f"봉 부족 — 확보된 과거 봉이 적어 {'·'.join(missing)} 앞부분 미표시"
+    miss = "·".join(missing)
+    n = int(available_bars) if available_bars is not None else len(display_rows)
+    if n < ma_max:
+        if history_exhausted or n > _SHALLOW_PAGE_BARS:
+            return f"상장 이력 부족 — 확보 {n}봉 · {miss}은 {ma_max}봉 필요"
+        return (
+            f"봉 부족 — 과거봉 딥적재 전일 수 있음(확보 {n}봉) · {miss}은 {ma_max}봉 필요"
+        )
+    return f"봉 부족 — 확보된 과거 봉이 적어 {miss} 앞부분 미표시"

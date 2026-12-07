@@ -497,14 +497,15 @@
   border-color: var(--accent);
 }
 .cob-fav-item-main {
-  display: grid;
-  gap: 1px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   border: 0;
   background: transparent;
   color: inherit;
   text-align: left;
-  padding: 5px 6px;
+  padding: 4px 6px;
   cursor: pointer;
 }
 .cob-fav-item-name {
@@ -513,11 +514,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .cob-fav-item-code {
-  font-size: 10.5px;
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 500;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--border);
+  opacity: 0.85;
 }
 .cob-fav-item-actions {
   display: flex;
@@ -751,13 +760,22 @@
   z-index: 3;
   padding: 6px 10px;
   border-radius: 8px;
-  background: rgba(10, 12, 16, 0.82);
+  background: rgba(10, 12, 16, 0.88);
   border: 1px solid var(--border);
-  color: var(--text-secondary);
+  color: var(--text-secondary, #cbd5e1);
   font-size: 12px;
   max-width: calc(100% - 24px);
+  line-height: 1.35;
 }
-.cob-status.err { color: var(--down); }
+/* 실전 mode-real 의 --down(#991b1b)은 어두운 배경에서 안 보이므로 고정 밝은 톤 사용 */
+.cob-status.err {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+.cob-status.warn {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.45);
+}
 
 .cob-orderbook-body {
   padding: 0 !important;
@@ -875,8 +893,8 @@
     display: none;
   }
   .cob-fav-item-main {
-    padding: 10px 8px;
-    min-height: 44px;
+    padding: 8px;
+    min-height: 40px;
   }
   .cob-layout,
   .cob-panels.multi .cob-layout {

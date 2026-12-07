@@ -3369,6 +3369,14 @@ def _indicator_chart_payload(
         start = first_full
     shown = rows[start:]
     last = shown[-1] if shown else {}
+    history_exhausted = False
+    try:
+        from utils.chart_ohlcv_mart_store import FULL_SOURCE, get_meta
+
+        meta = get_meta(stock_code, interval) or {}
+        history_exhausted = str(meta.get("source") or "") == FULL_SOURCE
+    except Exception:
+        history_exhausted = bool(extra.get("history_exhausted"))
     return {
         "stock_code": stock_code,
         "interval": interval,
@@ -3379,7 +3387,14 @@ def _indicator_chart_payload(
         "signals": detect_signals(rows, cp, start=start),
         "indicator_latest": {"rsi": last.get("rsi"), "wr": last.get("wr")},
         "params": cp,
-        "warning": warmup_warning(shown, unit, ma_periods=ma_periods),
+        "warning": warmup_warning(
+            shown,
+            unit,
+            ma_periods=ma_periods,
+            available_bars=len(rows),
+            history_exhausted=history_exhausted,
+        ),
+        "history_exhausted": history_exhausted,
         **extra,
     }
 

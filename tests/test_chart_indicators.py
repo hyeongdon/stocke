@@ -187,11 +187,37 @@ class IndicatorTests(unittest.TestCase):
         self.assertNotIn("ma240", rows[-1])
         self.assertEqual(warmup_warning(rows[-104:], "주", periods), "")
         short = annotate_indicators(self._rows(200), CP, ma_periods=periods)
-        self.assertIn("MA120주", warmup_warning(short[-104:], "주", periods))
+        # 전체 200봉(≥120)이지만 표시창 앞쪽에 워밍업 구간이 남으면 기존 봉 부족
+        warn = warmup_warning(short[-104:], "주", periods, available_bars=len(short))
+        self.assertIn("MA120주", warn)
+        self.assertIn("봉 부족", warn)
+        # 전체 이력이 최장 MA 미만이면 상장 이력 부족
+        listing = annotate_indicators(self._rows(90), CP, ma_periods=periods)
+        listing_warn = warmup_warning(
+            listing, "주", periods, available_bars=len(listing),
+        )
+        self.assertIn("상장 이력 부족", listing_warn)
 
     def test_warmup_warning(self):
-        short = annotate_indicators(self._rows(100), CP)
-        self.assertIn("봉 부족", warmup_warning(short, "주"))
+        # 1페이지 수준(≤40) · 이력 끝 아님 → 딥적재 전 가능
+        shallow = annotate_indicators(self._rows(36), CP)
+        shallow_warn = warmup_warning(
+            shallow, "월", available_bars=36, history_exhausted=False,
+        )
+        self.assertIn("봉 부족", shallow_warn)
+        self.assertIn("딥적재", shallow_warn)
+        # 상장 이후 이력이 MA120 미만이지만 1페이지보다 많음 → 상장 이력 부족
+        short = annotate_indicators(self._rows(90), CP)
+        listing_warn = warmup_warning(
+            short, "월", available_bars=90, history_exhausted=False,
+        )
+        self.assertIn("상장 이력 부족", listing_warn)
+        self.assertNotIn("딥적재", listing_warn)
+        # 키움 이력 끝(신규 상장 등) → 상장 이력 부족
+        full_src = warmup_warning(
+            shallow, "월", available_bars=36, history_exhausted=True,
+        )
+        self.assertIn("상장 이력 부족", full_src)
         full = annotate_indicators(self._rows(250), CP)
         self.assertEqual(warmup_warning(full[-104:], "주"), "")
 
