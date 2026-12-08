@@ -42,12 +42,13 @@ try {
     exit 1
 }
 
+# 얕은 종목 전체 딥적재(첫 며칠)는 키움 한도상 수 시간~반나절 걸릴 수 있음
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+    -ExecutionTimeLimit (New-TimeSpan -Hours 18)
 
 $principal = New-ScheduledTaskPrincipal `
     -UserId $env:USERNAME `

@@ -4,6 +4,8 @@
   --ind-uncollected: #fbbf24;
   --ind-forced: #f87171;
   --ind-forced-fill: rgba(248, 113, 113, .42);
+  --ind-kospi: #60a5fa;
+  --ind-kosdaq: #34d399;
   --ind-chart-label: #94a3b8;
   --ind-chart-grid: rgba(255, 255, 255, .07);
   --ind-tooltip-bg: #131720;
@@ -14,6 +16,8 @@ body.mode-real {
   --ind-uncollected: #b45309;
   --ind-forced: #dc2626;
   --ind-forced-fill: rgba(220, 38, 38, .36);
+  --ind-kospi: #2563eb;
+  --ind-kosdaq: #059669;
   --ind-chart-label: #535d6b;
   --ind-chart-grid: rgba(83, 93, 107, .22);
   --ind-tooltip-bg: #dadde1;
@@ -170,6 +174,12 @@ body.mode-real {
 .ind-pos { color: var(--up); }
 .ind-neg { color: var(--down); }
 .ind-empty { padding: 24px; opacity: 0.7; }
+.ind-index-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
 .ind-fund-tiles {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -197,6 +207,14 @@ body.mode-real {
 .ind-fund-tile.tone-credit { --tile-accent: var(--ind-credit); }
 .ind-fund-tile.tone-uncollected { --tile-accent: var(--ind-uncollected); }
 .ind-fund-tile.tone-forced { --tile-accent: var(--ind-forced); }
+.ind-fund-tile.tone-kospi { --tile-accent: #60a5fa; }
+.ind-fund-tile.tone-kosdaq { --tile-accent: #34d399; }
+.ind-fund-tile.tone-nasdaq { --tile-accent: #a78bfa; }
+.ind-fund-tile.tone-hy { --tile-accent: #fb923c; }
+body.mode-real .ind-fund-tile.tone-kospi { --tile-accent: #2563eb; }
+body.mode-real .ind-fund-tile.tone-kosdaq { --tile-accent: #059669; }
+body.mode-real .ind-fund-tile.tone-nasdaq { --tile-accent: #7c3aed; }
+body.mode-real .ind-fund-tile.tone-hy { --tile-accent: #ea580c; }
 .ind-fund-tile-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .ind-fund-tile .lbl { overflow: hidden; color: var(--text-secondary); font-size: 11px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .ind-fund-date { flex: 0 0 auto; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
@@ -230,6 +248,7 @@ body.mode-real {
 .ind-chart-canvas { position: relative; height: 280px; }
 .ind-stale { color: var(--amber); }
 @media (max-width: 960px) {
+  .ind-index-tiles,
   .ind-fund-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ind-fund-charts { grid-template-columns: 1fr; }
 }

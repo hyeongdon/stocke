@@ -13,6 +13,42 @@ const INTERVAL_BARS = {
   '1W': 260,   // 약 5년
   '1MO': 120,  // 약 10년
 };
+/** 방금 본 종목×간격 차트 페이로드 (메모리).
+ *  FRESH 이내면 네트워크 없이 캐시만 사용(키움 대기열 안 막음).
+ *  FRESH~TTL 은 캐시로 즉시 그리고, 백그라운드 갱신은 한 번만.
+ */
+const CHART_CACHE_FRESH_MS = 90 * 1000;
+const CHART_CACHE_TTL_MS = 5 * 60 * 1000;
+const CHART_CACHE_MAX = 40;
+const chartPayloadCache = new Map();
+const chartRevalidateInflight = new Set();
+
+function chartCacheKey(code, interval) {
+  return `${normalizeStockCode(code)}|${String(interval || '1D').toUpperCase()}`;
+}
+
+function getCachedChartEntry(code, interval) {
+  const key = chartCacheKey(code, interval);
+  const hit = chartPayloadCache.get(key);
+  if (!hit) return null;
+  const age = Date.now() - hit.at;
+  if (age > CHART_CACHE_TTL_MS) {
+    chartPayloadCache.delete(key);
+    return null;
+  }
+  return { key, age, payload: hit.payload };
+}
+
+function setCachedChartPayload(code, interval, payload) {
+  if (!payload || !payload.bars) return;
+  const key = chartCacheKey(code, interval);
+  if (chartPayloadCache.has(key)) chartPayloadCache.delete(key);
+  chartPayloadCache.set(key, { at: Date.now(), payload });
+  while (chartPayloadCache.size > CHART_CACHE_MAX) {
+    const oldest = chartPayloadCache.keys().next().value;
+    chartPayloadCache.delete(oldest);
+  }
+}
 const MA_COLORS = {
   ma5: '#ef4444',   /* 빨강 */
   ma20: '#eab308',  /* 노랑(골드) */
@@ -383,8 +419,10 @@ function panelTemplate(idx) {
     <div class="cob-quote-meta">
       <span>거래량 <b data-role="volume">-</b></span>
       <span class="hint" data-role="chartHint"></span>
-      <button type="button" class="btn sm cob-split-toggle" data-role="splitToggle" title="매수사다리 시나리오" aria-pressed="false">매수사다리</button>
-      <button type="button" class="btn sm cob-sell-toggle" data-role="sellToggle" title="매도사다리 시나리오 (가격·이동평균선)" aria-pressed="false">매도사다리</button>
+      <button type="button" class="btn sm cob-ob-panel-toggle" data-role="orderbookToggle" title="호가창 표시" aria-pressed="false">호가</button>
+      <button type="button" class="btn sm cob-daily-panel-toggle" data-role="dailyToggle" title="일별 시세 표시" aria-pressed="false">시세</button>
+      <button type="button" class="btn sm cob-split-toggle" data-role="splitToggle" title="매수사다리 시나리오" aria-pressed="false">매수시나리오</button>
+      <button type="button" class="btn sm cob-sell-toggle" data-role="sellToggle" title="매도사다리 시나리오 (가격·이동평균선)" aria-pressed="false">매도시나리오</button>
       <button type="button" class="btn sm cob-panel-clear" data-role="clear" title="이 칸 비우기">×</button>
     </div>
   </section>
@@ -408,6 +446,31 @@ function panelTemplate(idx) {
         </div>
         <div data-role="chartEmpty" class="cob-empty">검색 또는 즐겨찾기에서 종목을 선택하세요</div>
         <div data-role="chartStatus" class="cob-status" hidden></div>
+      </div>
+    </section>
+  </div>
+  <div class="cob-market-row" data-role="marketRow" hidden>
+    <aside class="card cob-orderbook-card" data-role="orderbookCard" hidden>
+      <div class="card-head cob-ob-head">
+        <h3>호가 <span class="hint" data-role="obHint">10호가</span></h3>
+      </div>
+      <div class="cob-ob-totals" data-role="obTotals" hidden>
+        <span>매도량 <b data-role="askTotal">-</b></span>
+        <span>매수량 <b data-role="bidTotal">-</b></span>
+      </div>
+      <div class="card-body cob-orderbook-body" data-role="orderbookBody">
+        <div class="cob-empty sm">조회 후 표시됩니다</div>
+      </div>
+    </aside>
+    <section class="card cob-daily-card" data-role="dailyCard" hidden>
+      <div class="card-head cob-daily-head">
+        <h3>시세</h3>
+        <div class="cob-daily-tabs" role="tablist" aria-label="시세 구분">
+          <button type="button" class="cob-daily-tab active" data-role="dailyTabDaily" aria-selected="true">일별</button>
+        </div>
+      </div>
+      <div class="card-body cob-daily-body" data-role="dailyBody">
+        <div class="cob-empty sm">조회 후 표시됩니다</div>
       </div>
     </section>
   </div>
@@ -440,11 +503,21 @@ class Panel {
     this.wrSignalSeries = null;
     this.maSeries = {};
     this.lastBars = [];
+    this.dailyBars = [];
     this.resizeObs = null;
     this.syncingRange = false;
     this.obCentered = false;
+    this.showOrderbook = false;
+    this.showDailyQuotes = false;
+    this.lastSnap = null;
+    this.prevClose = null;
     this.split = null;
     this.sell = null;
+    this.vpCanvas = null;
+    this.vpDrawn = false;
+    this.vpRaf = null;
+    this.lastPayload = null;
+    this.padSeries = [];
   }
 
   /** 사다리 가격선용 — 오토스케일에 영향 주지 않음 */
@@ -470,6 +543,11 @@ class Panel {
     });
     if (this.vpCanvas) this.vpCanvas.remove();
     this.vpCanvas = null;
+    this.vpDrawn = false;
+    if (this.vpRaf) {
+      cancelAnimationFrame(this.vpRaf);
+      this.vpRaf = null;
+    }
     this.chart = null;
     this.rsiChart = null;
     this.macdChart = null;
@@ -484,6 +562,8 @@ class Panel {
     this.wrSeries = null;
     this.wrSignalSeries = null;
     this.maSeries = {};
+    this.padSeries = [];
+    this.lastPayload = null;
     if (this.split) this.split.onChartDestroyed();
     if (this.sell) this.sell.onChartDestroyed();
   }
@@ -624,7 +704,35 @@ class Panel {
     this.scheduleVolumeProfile();
   }
 
+  isVolumeProfileOn() {
+    return !!$('togVp')?.checked;
+  }
+
+  clearVolumeProfileCanvas() {
+    if (!this.vpDrawn) return;
+    const canvas = this.vpCanvas;
+    if (!canvas) {
+      this.vpDrawn = false;
+      return;
+    }
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    this.vpDrawn = false;
+  }
+
   scheduleVolumeProfile() {
+    // 꺼져 있으면 줌/리사이즈 경로에서도 누적·좌표 계산을 하지 않음
+    if (!this.isVolumeProfileOn()) {
+      if (this.vpRaf) {
+        cancelAnimationFrame(this.vpRaf);
+        this.vpRaf = null;
+      }
+      this.clearVolumeProfileCanvas();
+      return;
+    }
     if (this.vpRaf) return;
     this.vpRaf = requestAnimationFrame(() => {
       this.vpRaf = null;
@@ -637,6 +745,15 @@ class Panel {
     const canvas = this.vpCanvas;
     const host = this.el('chartHost');
     if (!canvas || !host || !this.chart || !this.candleSeries) return;
+    if (!this.isVolumeProfileOn()) {
+      this.clearVolumeProfileCanvas();
+      return;
+    }
+    const bars = this.lastBars || [];
+    if (!bars.length) {
+      this.clearVolumeProfileCanvas();
+      return;
+    }
     const { width, height } = host.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.floor(width * dpr));
@@ -646,10 +763,6 @@ class Panel {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-
-    const on = !$('togVp') || $('togVp').checked;
-    const bars = this.lastBars || [];
-    if (!on || !bars.length) return;
 
     let from = 0;
     let to = bars.length - 1;
@@ -666,7 +779,10 @@ class Panel {
       if (l > 0 && l < lo) lo = l;
       if (h > hi) hi = h;
     }
-    if (!(hi > lo)) return;
+    if (!(hi > lo)) {
+      this.vpDrawn = false;
+      return;
+    }
 
     const n = 24;
     const step = (hi - lo) / n;
@@ -687,7 +803,10 @@ class Panel {
     }
     const totals = up.map((v, k) => v + down[k]);
     const max = Math.max(...totals);
-    if (!(max > 0)) return;
+    if (!(max > 0)) {
+      this.vpDrawn = false;
+      return;
+    }
     const poc = totals.indexOf(max);
 
     let plotW = width;
@@ -713,25 +832,16 @@ class Panel {
         ctx.strokeRect(0.5, y + 0.5, wUp + wDown, h - 1);
       }
     }
+    this.vpDrawn = true;
   }
 
-  ensureChart() {
-    const host = this.el('chartHost');
-    const rsiHost = this.el('rsiHost');
-    const macdHost = this.el('macdHost');
-    const wrHost = this.el('wrHost');
-    if (!host || !rsiHost || !macdHost || !wrHost) return null;
-    if (this.chart && this.rsiChart && this.macdChart && this.wrChart) return this.chart;
+  isOscEnabled(togId) {
+    return !$(togId) || $(togId).checked;
+  }
 
-    if (typeof LightweightCharts === 'undefined') {
-      this.setChartStatus('Lightweight Charts 로드 실패', true);
-      return null;
-    }
-
-    this.destroyChart();
-
+  chartSharedOpts() {
     const theme = chartTheme();
-    const sharedOpts = {
+    return {
       layout: {
         background: { type: 'solid', color: theme.bg },
         textColor: theme.text,
@@ -744,7 +854,58 @@ class Panel {
       rightPriceScale: { borderColor: theme.grid },
       handleScroll: { vertTouchDrag: false },
     };
+  }
 
+  chartSubOpts() {
+    const theme = chartTheme();
+    const shared = this.chartSharedOpts();
+    return {
+      ...shared,
+      layout: { ...shared.layout, attributionLogo: false },
+      timeScale: {
+        borderColor: theme.grid,
+        timeVisible: isIntraday(this.interval),
+        secondsVisible: false,
+        visible: true,
+      },
+    };
+  }
+
+  addPadSeries(chart) {
+    if (!chart) return;
+    if (!this.padSeries) this.padSeries = [];
+    this.padSeries.push(chart.addLineSeries({
+      visible: false,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    }));
+  }
+
+  observeChartHost(el) {
+    if (!el) return;
+    if (!this.resizeObs) {
+      this.resizeObs = new ResizeObserver(() => this.resizeCharts());
+    }
+    try { this.resizeObs.observe(el); } catch (_) { /* ignore */ }
+  }
+
+  bindTimeSync(chart) {
+    if (!chart) return;
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.syncVisibleRange(chart));
+  }
+
+  ensureMainChart() {
+    if (this.chart) return this.chart;
+    const host = this.el('chartHost');
+    if (!host) return null;
+    if (typeof LightweightCharts === 'undefined') {
+      this.setChartStatus('Lightweight Charts 로드 실패', true);
+      return null;
+    }
+
+    const theme = chartTheme();
+    const sharedOpts = this.chartSharedOpts();
     const wonFormat = { type: 'price', precision: 0, minMove: 1 };
     const chart = LightweightCharts.createChart(host, {
       ...sharedOpts,
@@ -765,7 +926,6 @@ class Panel {
       wickDownColor: theme.down,
       priceFormat: wonFormat,
       priceLineVisible: false,
-      // 시간축이 깨져 빈 슬롯(0)이 섞여도 가격축이 0~고점으로 벌어지지 않게 교정
       autoscaleInfoProvider: (original) => {
         const dataRange = this.barPriceRange();
         const res = original();
@@ -775,13 +935,11 @@ class Panel {
         }
         let minV = res.priceRange.minValue;
         let maxV = res.priceRange.maxValue;
-        // 0·음수·데이터 최저의 절반 미만이면 실제 봉 범위로 치환
         if (!(minV > 0) || minV < dataRange.lo * 0.5) minV = dataRange.lo;
         if (!(maxV > minV) || maxV > dataRange.hi * 1.5) maxV = dataRange.hi;
         return { priceRange: { minValue: minV, maxValue: maxV } };
       },
     });
-    // 공식 권장: 빈 priceScaleId = overlay (right 스케일에 거래량이 섞이지 않음)
     this.volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
       priceScaleId: '',
@@ -792,7 +950,6 @@ class Panel {
       autoScale: true,
     });
     this.chart = chart;
-    // 사다리 가격선 전용 — 오토스케일 제외
     this.overlaySeries = chart.addLineSeries({
       color: 'rgba(0,0,0,0)',
       lineWidth: 1,
@@ -814,17 +971,28 @@ class Panel {
       });
     });
 
-    const subChartOpts = {
-      ...sharedOpts,
-      layout: { ...sharedOpts.layout, attributionLogo: false },
-      timeScale: {
-        borderColor: theme.grid,
-        timeVisible: isIntraday(this.interval),
-        secondsVisible: false,
-        visible: true,
-      },
-    };
-    const rsiChart = LightweightCharts.createChart(rsiHost, subChartOpts);
+    this.bindTimeSync(chart);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.scheduleVolumeProfile());
+
+    if (!this.vpCanvas) {
+      const vp = document.createElement('canvas');
+      vp.className = 'cob-vp-canvas';
+      host.appendChild(vp);
+      this.vpCanvas = vp;
+    }
+
+    const stack = host.closest('.cob-chart-stack') || host;
+    this.observeChartHost(stack);
+    this.observeChartHost(host);
+    this.resizeCharts();
+    return chart;
+  }
+
+  ensureRsiChart() {
+    if (this.rsiChart) return;
+    const rsiHost = this.el('rsiHost');
+    if (!rsiHost || typeof LightweightCharts === 'undefined') return;
+    const rsiChart = LightweightCharts.createChart(rsiHost, this.chartSubOpts());
     rsiChart.priceScale('right').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.08 } });
     const rsiSeries = rsiChart.addLineSeries({
       color: RSI_COLOR,
@@ -839,8 +1007,16 @@ class Panel {
     rsiSeries.createPriceLine({ price: 50, color: 'rgba(148, 163, 184, 0.35)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: false });
     this.rsiChart = rsiChart;
     this.rsiSeries = rsiSeries;
+    this.addPadSeries(rsiChart);
+    this.bindTimeSync(rsiChart);
+    this.observeChartHost(rsiHost);
+  }
 
-    const macdChart = LightweightCharts.createChart(macdHost, subChartOpts);
+  ensureMacdChart() {
+    if (this.macdChart) return;
+    const macdHost = this.el('macdHost');
+    if (!macdHost || typeof LightweightCharts === 'undefined') return;
+    const macdChart = LightweightCharts.createChart(macdHost, this.chartSubOpts());
     macdChart.priceScale('right').applyOptions({ scaleMargins: { top: 0.15, bottom: 0.08 } });
     const macdFmt = { type: 'custom', formatter: (v) => Number(v).toFixed(Math.abs(v) >= 100 ? 0 : 2) };
     this.macdHistSeries = macdChart.addHistogramSeries({
@@ -864,8 +1040,16 @@ class Panel {
     });
     this.macdSeries.createPriceLine({ price: 0, color: 'rgba(148, 163, 184, 0.35)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: false });
     this.macdChart = macdChart;
+    this.addPadSeries(macdChart);
+    this.bindTimeSync(macdChart);
+    this.observeChartHost(macdHost);
+  }
 
-    const wrChart = LightweightCharts.createChart(wrHost, subChartOpts);
+  ensureWrChart() {
+    if (this.wrChart) return;
+    const wrHost = this.el('wrHost');
+    if (!wrHost || typeof LightweightCharts === 'undefined') return;
+    const wrChart = LightweightCharts.createChart(wrHost, this.chartSubOpts());
     wrChart.priceScale('right').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.08 } });
     const wrFmt = { type: 'custom', formatter: (v) => Number(v).toFixed(1) };
     this.wrSeries = wrChart.addLineSeries({
@@ -885,30 +1069,44 @@ class Panel {
     this.wrSeries.createPriceLine({ price: -20, color: 'rgba(239, 68, 68, 0.45)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: '-20' });
     this.wrSeries.createPriceLine({ price: -80, color: 'rgba(59, 130, 246, 0.45)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: '-80' });
     this.wrChart = wrChart;
+    this.addPadSeries(wrChart);
+    this.bindTimeSync(wrChart);
+    this.observeChartHost(wrHost);
+  }
 
-    // 지표 앞부분(warm-up) 공백 때문에 logical index가 캔들과 어긋나지 않도록 전체 시간축을 채우는 공백 시리즈
-    this.padSeries = [rsiChart, macdChart, wrChart].map((c) => c.addLineSeries({
-      visible: false,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerVisible: false,
-    }));
+  /** 메인 + 켜진 보조지표만 생성 (꺼진 MACD/WR 등은 클릭 전까지 인스턴스 없음) */
+  ensureChart() {
+    if (typeof LightweightCharts === 'undefined') {
+      this.setChartStatus('Lightweight Charts 로드 실패', true);
+      return null;
+    }
+    this.ensureMainChart();
+    if (this.isOscEnabled('togRsi')) this.ensureRsiChart();
+    if (this.isOscEnabled('togMacd')) this.ensureMacdChart();
+    if (this.isOscEnabled('togWr')) this.ensureWrChart();
+    return this.chart;
+  }
 
-    this.allCharts().forEach((c) => {
-      c.timeScale().subscribeVisibleLogicalRangeChange(() => this.syncVisibleRange(c));
-    });
-
-    const vp = document.createElement('canvas');
-    vp.className = 'cob-vp-canvas';
-    host.appendChild(vp);
-    this.vpCanvas = vp;
-    chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.scheduleVolumeProfile());
-
-    const stack = host.closest('.cob-chart-stack') || host;
-    this.resizeObs = new ResizeObserver(() => this.resizeCharts());
-    [stack, host, rsiHost, macdHost, wrHost].forEach((el) => this.resizeObs.observe(el));
-    this.resizeCharts();
-    return chart;
+  /** 이미 그려진 봉으로 보조지표 시리즈만 채움 (lazy 생성 직후) */
+  fillOscillatorSeries() {
+    const bars = this.lastBars || [];
+    if (!bars.length) return;
+    const { candles, rsiSeries, macd, wr } = barsToSeries(bars, this.interval);
+    if (this.rsiSeries) this.rsiSeries.setData(rsiSeries || []);
+    if (this.macdHistSeries) this.macdHistSeries.setData(macd.hist);
+    if (this.macdSeries) this.macdSeries.setData(macd.macd);
+    if (this.macdSignalSeries) this.macdSignalSeries.setData(macd.signal);
+    if (this.wrSeries) this.wrSeries.setData(wr.wr);
+    if (this.wrSignalSeries) this.wrSignalSeries.setData(wr.signal);
+    const pad = candles.map((c) => ({ time: c.time }));
+    (this.padSeries || []).forEach((s) => s.setData(pad));
+    this.setLatestText('macdLatest', macd.macd, 2);
+    this.setLatestText('macdSignalLatest', macd.signal, 2);
+    this.setLatestText('wrLatest', wr.wr, 1);
+    this.setLatestText('wrSignalLatest', wr.signal, 1);
+    const latest = rsiSeries.length ? rsiSeries[rsiSeries.length - 1].value : null;
+    const rsiEl = this.el('rsiLatest');
+    if (rsiEl) rsiEl.textContent = latest != null ? Number(latest).toFixed(1) : '-';
   }
 
   setChartStatus(msg, tone) {
@@ -937,13 +1135,22 @@ class Panel {
   }
 
   applyRsiVisibility() {
+    const had = { rsi: !!this.rsiChart, macd: !!this.macdChart, wr: !!this.wrChart };
     let n = 0;
     [['togRsi', 'rsiPane'], ['togMacd', 'macdPane'], ['togWr', 'wrPane']].forEach(([tog, role]) => {
       const on = !$(tog) || $(tog).checked;
       const pane = this.el(role);
       if (pane) pane.hidden = !on;
-      if (on) n += 1;
+      if (!on) return;
+      n += 1;
+      if (!this.chart) return;
+      if (tog === 'togRsi') this.ensureRsiChart();
+      else if (tog === 'togMacd') this.ensureMacdChart();
+      else if (tog === 'togWr') this.ensureWrChart();
     });
+    if ((!had.rsi && this.rsiChart) || (!had.macd && this.macdChart) || (!had.wr && this.wrChart)) {
+      this.fillOscillatorSeries();
+    }
     // 보조지표가 늘어도 메인 캔들 영역이 잠식되지 않도록 차트 본문 높이를 보강
     const body = this.root.querySelector('.cob-chart-body');
     if (body) {
@@ -973,6 +1180,7 @@ class Panel {
     const empty = this.el('chartEmpty');
     const bars = (payload && payload.bars) || [];
     this.lastBars = bars;
+    this.lastPayload = payload || null;
 
     if (!bars.length) {
       this.clearChartData('차트 데이터가 없습니다');
@@ -981,7 +1189,7 @@ class Panel {
     }
 
     this.ensureChart();
-    if (!this.candleSeries || !this.rsiSeries) return;
+    if (!this.candleSeries) return;
 
     const { candles, volumes, maMaps, rsiSeries, macd, wr } = barsToSeries(bars, this.interval);
     if (!candles.length) {
@@ -991,6 +1199,10 @@ class Panel {
     }
 
     if (empty) empty.hidden = true;
+    if (this.interval === '1D') {
+      this.dailyBars = bars.slice(-40);
+      this.renderDailyQuotes(this.dailyBars);
+    }
     const timeOpts = { timeVisible: isIntraday(this.interval), secondsVisible: false };
     this.allCharts().forEach((c) => c.applyOptions({ timeScale: timeOpts }));
 
@@ -999,12 +1211,12 @@ class Panel {
     Object.keys(this.maSeries).forEach((key) => {
       this.maSeries[key].setData(maMaps[key] || []);
     });
-    this.rsiSeries.setData(rsiSeries || []);
-    this.macdHistSeries.setData(macd.hist);
-    this.macdSeries.setData(macd.macd);
-    this.macdSignalSeries.setData(macd.signal);
-    this.wrSeries.setData(wr.wr);
-    this.wrSignalSeries.setData(wr.signal);
+    if (this.rsiSeries) this.rsiSeries.setData(rsiSeries || []);
+    if (this.macdHistSeries) this.macdHistSeries.setData(macd.hist);
+    if (this.macdSeries) this.macdSeries.setData(macd.macd);
+    if (this.macdSignalSeries) this.macdSignalSeries.setData(macd.signal);
+    if (this.wrSeries) this.wrSeries.setData(wr.wr);
+    if (this.wrSignalSeries) this.wrSignalSeries.setData(wr.signal);
     const pad = candles.map((c) => ({ time: c.time }));
     (this.padSeries || []).forEach((s) => s.setData(pad));
     this.setLatestText('macdLatest', macd.macd, 2);
@@ -1097,15 +1309,109 @@ class Panel {
     if (this.sell && snap) this.sell.setCurrentPrice(snap.current_price);
   }
 
+  syncMarketRowVisibility() {
+    const row = this.el('marketRow');
+    const obCard = this.el('orderbookCard');
+    const dailyCard = this.el('dailyCard');
+    const obBtn = this.el('orderbookToggle');
+    const dailyBtn = this.el('dailyToggle');
+    if (obCard) obCard.hidden = !this.showOrderbook;
+    if (dailyCard) dailyCard.hidden = !this.showDailyQuotes;
+    if (obBtn) {
+      obBtn.classList.toggle('on', this.showOrderbook);
+      obBtn.setAttribute('aria-pressed', this.showOrderbook ? 'true' : 'false');
+    }
+    if (dailyBtn) {
+      dailyBtn.classList.toggle('on', this.showDailyQuotes);
+      dailyBtn.setAttribute('aria-pressed', this.showDailyQuotes ? 'true' : 'false');
+    }
+    if (row) {
+      row.hidden = !(this.showOrderbook || this.showDailyQuotes);
+      row.classList.toggle('only-ob', this.showOrderbook && !this.showDailyQuotes);
+      row.classList.toggle('only-daily', this.showDailyQuotes && !this.showOrderbook);
+    }
+  }
+
+  setOrderbookOpen(on) {
+    const next = !!on;
+    if (this.showOrderbook === next) {
+      this.syncMarketRowVisibility();
+      return;
+    }
+    this.showOrderbook = next;
+    this.syncMarketRowVisibility();
+    if (this.showOrderbook) {
+      this.obCentered = false;
+      this.renderOrderbook(this.lastSnap);
+      // 접혀 있을 땐 스냅샷을 안 치므로, 열 때 없으면 조회
+      if (this.code && !this.lastSnap) {
+        this.loadSnapshot(this.code, this.loadSeq);
+      }
+    }
+  }
+
+  setDailyQuotesOpen(on) {
+    const next = !!on;
+    if (this.showDailyQuotes === next) {
+      this.syncMarketRowVisibility();
+      return;
+    }
+    this.showDailyQuotes = next;
+    this.syncMarketRowVisibility();
+    if (this.showDailyQuotes) {
+      this.renderDailyQuotes(this.dailyBars);
+      if (this.code && !(this.dailyBars && this.dailyBars.length) && this.interval !== '1D') {
+        this.loadDailyQuotes(this.code, this.loadSeq);
+      }
+    }
+  }
+
+  pricePctText(price) {
+    const px = Number(price);
+    const prev = Number(this.prevClose);
+    if (!Number.isFinite(px) || !Number.isFinite(prev) || prev <= 0) {
+      return { priceText: fmtWon(px), pctText: '', cls: '' };
+    }
+    const pct = ((px - prev) / prev) * 100;
+    const cls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    const sign = pct > 0 ? '+' : '';
+    return {
+      priceText: fmtWon(px),
+      pctText: `${sign}${pct.toFixed(2)}%`,
+      cls,
+    };
+  }
+
   renderOrderbook(snap) {
+    if (arguments.length) this.lastSnap = snap;
+    const data = arguments.length ? snap : this.lastSnap;
+
+    if (data) {
+      const cur = Number(data.current_price);
+      let diff = Number(data.price_diff);
+      const rate = Number(String(data.change_rate == null ? '' : data.change_rate).replace(/[+%]/g, ''));
+      if (Number.isFinite(diff) && Number.isFinite(rate) && rate !== 0 && Math.sign(diff) !== Math.sign(rate)) {
+        diff = Math.sign(rate) * Math.abs(diff);
+      }
+      if (Number.isFinite(cur) && Number.isFinite(diff)) this.prevClose = cur - diff;
+      else if (Number.isFinite(cur) && Number.isFinite(rate) && rate !== -100) {
+        this.prevClose = cur / (1 + rate / 100);
+      }
+    }
+
+    // 닫혀 있으면 DOM 재생성 스킵 (자동갱신 비용 절감)
+    if (!this.showOrderbook) return;
+
     const body = this.el('orderbookBody');
     const hint = this.el('obHint');
+    const totals = this.el('obTotals');
     if (!body) return;
 
-    const rows = (snap && snap.orderbook) || [];
+    const rows = (data && data.orderbook) || [];
     if (!rows.length) {
-      body.innerHTML = `<div class="cob-empty sm">${snap ? '호가 없음' : '조회 후 표시됩니다'}</div>`;
+      body.innerHTML = `<div class="cob-empty sm">${data ? '호가 없음' : '조회 후 표시됩니다'}</div>`;
       if (hint) hint.textContent = '10호가';
+      if (totals) totals.hidden = true;
       return;
     }
 
@@ -1113,28 +1419,51 @@ class Panel {
       1,
       ...rows.map((r) => Math.max(Number(r.ask_qty) || 0, Number(r.bid_qty) || 0)),
     );
-    const asks = [...rows].sort((a, b) => (Number(b.ask_price) || 0) - (Number(a.ask_price) || 0));
-    const bids = [...rows].sort((a, b) => (Number(b.bid_price) || 0) - (Number(a.bid_price) || 0));
-    const midPrice = snap.current_price != null ? fmtWon(snap.current_price) : '-';
+    const asks = [...rows]
+      .filter((r) => Number(r.ask_price) > 0)
+      .sort((a, b) => (Number(b.ask_price) || 0) - (Number(a.ask_price) || 0));
+    const bids = [...rows]
+      .filter((r) => Number(r.bid_price) > 0)
+      .sort((a, b) => (Number(b.bid_price) || 0) - (Number(a.bid_price) || 0));
+    const askTotal = asks.reduce((s, r) => s + (Number(r.ask_qty) || 0), 0);
+    const bidTotal = bids.reduce((s, r) => s + (Number(r.bid_qty) || 0), 0);
+    const midPrice = data.current_price != null ? fmtWon(data.current_price) : '-';
 
-    const rowHtml = (cls, price, qtyRaw) => {
-      const qty = Number(qtyRaw) || 0;
+    const askRows = asks.map((r) => {
+      const qty = Number(r.ask_qty) || 0;
       const w = Math.round((qty / maxQty) * 100);
-      return `<tr class="${cls}">
-        <td class="price">${fmtWon(price)}</td>
-        <td class="qty"><span class="cob-ob-bar" style="width:${w}%"></span>${fmtQty(qty)}</td>
+      const p = this.pricePctText(r.ask_price);
+      return `<tr class="cob-ob-ask">
+        <td class="qty ask"><span class="cob-ob-bar ask" style="width:${w}%"></span><span class="cob-ob-qty">${fmtQty(qty)}</span></td>
+        <td class="price ${p.cls}"><span class="cob-ob-px">${p.priceText}</span>${p.pctText ? `<span class="cob-ob-pct">${p.pctText}</span>` : ''}</td>
+        <td class="qty bid empty"></td>
       </tr>`;
-    };
-    const askHtml = asks.map((r) => rowHtml('cob-ob-ask', r.ask_price, r.ask_qty)).join('');
-    const bidHtml = bids.map((r) => rowHtml('cob-ob-bid', r.bid_price, r.bid_qty)).join('');
+    }).join('');
+
+    const bidRows = bids.map((r) => {
+      const qty = Number(r.bid_qty) || 0;
+      const w = Math.round((qty / maxQty) * 100);
+      const p = this.pricePctText(r.bid_price);
+      return `<tr class="cob-ob-bid">
+        <td class="qty ask empty"></td>
+        <td class="price ${p.cls}"><span class="cob-ob-px">${p.priceText}</span>${p.pctText ? `<span class="cob-ob-pct">${p.pctText}</span>` : ''}</td>
+        <td class="qty bid"><span class="cob-ob-bar bid" style="width:${w}%"></span><span class="cob-ob-qty">${fmtQty(qty)}</span></td>
+      </tr>`;
+    }).join('');
 
     const prevScroll = body.scrollTop;
-    body.innerHTML = `<table class="cob-ob-table">
-      <thead><tr><th>가격</th><th>잔량</th></tr></thead>
+    body.innerHTML = `<table class="cob-ob-table cob-ob-ladder">
+      <thead>
+        <tr>
+          <th class="ask">매도잔량</th>
+          <th>호가</th>
+          <th class="bid">매수잔량</th>
+        </tr>
+      </thead>
       <tbody>
-        ${askHtml}
-        <tr class="cob-ob-mid"><td colspan="2">현재가 ${esc(midPrice)}</td></tr>
-        ${bidHtml}
+        ${askRows}
+        <tr class="cob-ob-mid"><td colspan="3">현재가 ${esc(midPrice)}</td></tr>
+        ${bidRows}
       </tbody>
     </table>`;
 
@@ -1149,8 +1478,106 @@ class Panel {
     }
 
     if (hint) {
-      const live = snap.orderbook_live === false ? ' · 추정/폴백' : '';
+      const live = data.orderbook_live === false ? ' · 추정/폴백' : '';
       hint.textContent = `${rows.length}호가${live}`;
+    }
+    const askEl = this.el('askTotal');
+    const bidEl = this.el('bidTotal');
+    if (askEl) askEl.textContent = fmtQty(askTotal);
+    if (bidEl) bidEl.textContent = fmtQty(bidTotal);
+    if (totals) totals.hidden = false;
+  }
+
+  fmtDailyDate(ts) {
+    if (!ts) return '-';
+    const s = String(ts);
+    const m = s.match(/(\d{4})-(\d{2})-(\d{2})/) || s.match(/(\d{4})(\d{2})(\d{2})/);
+    if (m) return `${m[1].slice(2)}. ${m[2]}. ${m[3]}.`;
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '-';
+    const yy = String(d.getFullYear()).slice(2);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yy}. ${mm}. ${dd}.`;
+  }
+
+  renderDailyQuotes(bars) {
+    if (arguments.length) this.dailyBars = Array.isArray(bars) ? bars : [];
+    if (!this.showDailyQuotes) return;
+    const body = this.el('dailyBody');
+    if (!body) return;
+    const list = Array.isArray(this.dailyBars) ? this.dailyBars.slice() : [];
+    if (!list.length) {
+      body.innerHTML = `<div class="cob-empty sm">조회 후 표시됩니다</div>`;
+      return;
+    }
+
+    // 최신일이 위로
+    const sorted = list
+      .map((b, i) => ({ b, i, close: Number(b.close) }))
+      .filter((x) => Number.isFinite(x.close) && x.close > 0)
+      .sort((a, b) => {
+        const ta = String(a.b.timestamp || '');
+        const tb = String(b.b.timestamp || '');
+        if (ta !== tb) return tb.localeCompare(ta);
+        return b.i - a.i;
+      });
+
+    const byAsc = [...sorted].reverse();
+    const rowsHtml = sorted.map((item, idx) => {
+      const b = item.b;
+      const close = Number(b.close);
+      const open = Number(b.open);
+      const high = Number(b.high);
+      const ascIdx = byAsc.length - 1 - idx;
+      const prevClose = ascIdx > 0 ? Number(byAsc[ascIdx - 1].b.close) : NaN;
+      let diff = Number.isFinite(prevClose) ? close - prevClose : NaN;
+      let rate = Number.isFinite(prevClose) && prevClose > 0 ? (diff / prevClose) * 100 : NaN;
+      let cls = 'flat';
+      let arrow = '';
+      if (Number.isFinite(diff) && diff > 0) { cls = 'up'; arrow = '▲'; }
+      else if (Number.isFinite(diff) && diff < 0) { cls = 'down'; arrow = '▼'; }
+      const diffText = Number.isFinite(diff)
+        ? `${arrow}${Math.abs(diff) > 0 ? fmtWon(Math.abs(diff)) : '0'}`
+        : '-';
+      const rateText = Number.isFinite(rate) ? `${rate > 0 ? '+' : ''}${rate.toFixed(2)}%` : '';
+      return `<tr>
+        <td class="date">${esc(this.fmtDailyDate(b.timestamp))}</td>
+        <td class="close ${cls}">${fmtWon(close)}</td>
+        <td class="chg ${cls}">${diffText}${rateText ? ` <span class="pct">${rateText}</span>` : ''}</td>
+        <td class="open">${fmtWon(open)}</td>
+        <td class="high">${fmtWon(high)}</td>
+      </tr>`;
+    }).join('');
+
+    body.innerHTML = `<table class="cob-daily-table">
+      <thead>
+        <tr>
+          <th>날짜</th>
+          <th>종가</th>
+          <th>전일대비</th>
+          <th>시가</th>
+          <th>고가</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>`;
+  }
+
+  async loadDailyQuotes(code, seq) {
+    // 일봉 차트는 renderChartData에서 일별 시세를 채움
+    if (this.interval === '1D') return;
+    try {
+      const data = await fetchJSON(
+        `/fundamentals/${encodeURIComponent(code)}/chart?interval=1D&bars=40`,
+      );
+      if (seq !== this.loadSeq) return;
+      this.dailyBars = (data && data.bars) || [];
+      this.renderDailyQuotes(this.dailyBars);
+    } catch (_) {
+      if (seq !== this.loadSeq) return;
+      this.dailyBars = [];
+      this.renderDailyQuotes([]);
     }
   }
 
@@ -1171,13 +1598,62 @@ class Panel {
     if (this.idx === state.activeIdx) syncSearchBox();
   }
 
-  async loadChart(code, seq) {
+  async fetchChartPayload(code) {
     const bars = INTERVAL_BARS[this.interval] || 189;
-    const data = await fetchJSON(
+    return fetchJSON(
       `/fundamentals/${encodeURIComponent(code)}/chart?interval=${encodeURIComponent(this.interval)}&bars=${bars}`,
     );
+  }
+
+  async loadChart(code, seq) {
+    const cached = getCachedChartEntry(code, this.interval);
+    if (cached) {
+      if (seq !== this.loadSeq) return;
+      this.renderChartData(cached.payload);
+      // 신선하면 재조회 안 함 — 장중 라이브 보강이 키움 슬롯을 잡아 다음 종목을 느리게 만들던 원인
+      if (cached.age <= CHART_CACHE_FRESH_MS) return;
+      if (chartRevalidateInflight.has(cached.key)) return;
+      chartRevalidateInflight.add(cached.key);
+      this.fetchChartPayload(code)
+        .then((data) => {
+          setCachedChartPayload(code, this.interval, data);
+          if (seq !== this.loadSeq) return;
+          this.renderChartData(data);
+          if (!this.lastSnap) this.fillQuoteFromChartBars();
+        })
+        .catch(() => {})
+        .finally(() => chartRevalidateInflight.delete(cached.key));
+      return;
+    }
+    const data = await this.fetchChartPayload(code);
     if (seq !== this.loadSeq) return;
+    setCachedChartPayload(code, this.interval, data);
     this.renderChartData(data);
+  }
+
+  /** 스냅샷 전에 차트 종가로 상단 시세를 채워 체감 공백을 줄인다 */
+  fillQuoteFromChartBars() {
+    if (this.lastSnap) return;
+    const bars = this.lastBars || [];
+    if (!bars.length) return;
+    const last = bars[bars.length - 1];
+    const prev = bars.length > 1 ? bars[bars.length - 2] : null;
+    const close = Number(last.close) || 0;
+    const prevClose = prev ? Number(prev.close) || 0 : 0;
+    let diff = 0;
+    let rate = 0;
+    if (close && prevClose) {
+      diff = close - prevClose;
+      rate = (diff / prevClose) * 100;
+    }
+    this.renderQuote({
+      stock_code: this.code,
+      stock_name: this.name,
+      current_price: close,
+      price_diff: diff,
+      change_rate: Number.isFinite(rate) ? rate.toFixed(2) : '0',
+      volume: Number(last.volume) || 0,
+    });
   }
 
   async loadSnapshot(code, seq) {
@@ -1185,6 +1661,22 @@ class Panel {
     if (seq !== this.loadSeq) return;
     this.renderQuote(data);
     this.renderOrderbook(data);
+    this.updateLiveCandle(data);
+  }
+
+  async loadName(code, seq) {
+    try {
+      const row = await fetchJSON(`/fundamentals/${encodeURIComponent(code)}`);
+      if (seq !== this.loadSeq) return;
+      if (row && row.stock_name) {
+        this.setName(row.stock_name);
+        const fav = state.favorites.find((f) => f.code === code);
+        if (fav && !fav.name) {
+          fav.name = row.stock_name;
+          renderFavorites();
+        }
+      }
+    } catch (_) { /* 이름 보강 실패는 무시 */ }
   }
 
   async load(code, { quiet } = {}) {
@@ -1196,8 +1688,10 @@ class Panel {
 
     if (c !== this.code) {
       this.name = (state.favorites.find((f) => f.code === c) || {}).name || '';
+      this.lastSnap = null;
       this.renderQuote(null);
       this.renderOrderbook(null);
+      this.renderDailyQuotes([]);
       this.clearChartData('');
     }
     this.code = c;
@@ -1217,26 +1711,26 @@ class Panel {
     this.setChartStatus('');
 
     try {
-      const tasks = [this.loadChart(c, seq), this.loadSnapshot(c, seq)];
-      // 이름 보강 + 즐겨찾기 표시명 갱신
-      tasks.push(
-        fetchJSON(`/fundamentals/${encodeURIComponent(c)}`)
-          .then((row) => {
-            if (seq !== this.loadSeq) return;
-            if (row && row.stock_name) {
-              this.setName(row.stock_name);
-              const fav = state.favorites.find((f) => f.code === c);
-              if (fav && !fav.name) {
-                fav.name = row.stock_name;
-                renderFavorites();
-              }
-            }
-          })
-          .catch(() => {}),
-      );
-      await Promise.all(tasks);
+      // 호가가 열려 있으면 차트·스냅샷을 함께 시작(직렬이면 키움 대기+왕복이 두 번)
+      // 닫혀 있으면 차트만 — 스냅샷으로 슬롯을 안 씀
+      const chartTask = this.loadChart(c, seq);
+      const snapTask = this.showOrderbook
+        ? this.loadSnapshot(c, seq).catch(() => {})
+        : null;
+      await chartTask;
       if (seq !== this.loadSeq) return;
+      this.fillQuoteFromChartBars();
       markUpdated();
+
+      // 이름·일별·(진행 중)스냅샷은 로딩 플래그를 붙잡지 않음
+      const secondary = [this.loadName(c, seq)];
+      if (snapTask) secondary.push(snapTask);
+      if (this.showDailyQuotes) {
+        secondary.push(this.loadDailyQuotes(c, seq).catch(() => {}));
+      }
+      Promise.all(secondary).then(() => {
+        if (seq === this.loadSeq) markUpdated();
+      });
     } catch (e) {
       if (seq !== this.loadSeq) return;
       const msg = (e && (e.detail || e.message)) || '조회 실패';
@@ -1258,8 +1752,12 @@ class Panel {
     if (this.split) this.split.setCode('');
     if (this.sell) this.sell.setCode('');
     this.lastBars = [];
+    this.dailyBars = [];
+    this.lastSnap = null;
+    this.prevClose = null;
     this.renderQuote(null);
     this.renderOrderbook(null);
+    this.renderDailyQuotes([]);
     const empty = this.el('chartEmpty');
     if (empty) {
       empty.hidden = false;
@@ -1305,7 +1803,8 @@ class Panel {
 
   async refreshSnapshot() {
     const c = this.code;
-    if (!c || this.loading) return false;
+    // 호가가 닫혀 있으면 키움 스냅샷을 치지 않음 (자동갱신 한도 절약)
+    if (!c || this.loading || !this.showOrderbook) return false;
     const seq = this.loadSeq;
     try {
       const data = await fetchJSON(`/stocks/${encodeURIComponent(c)}/snapshot`);
@@ -2022,6 +2521,15 @@ function buildPanels() {
       e.stopPropagation();
       panel.clear();
     });
+    panel.el('orderbookToggle')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      panel.setOrderbookOpen(!panel.showOrderbook);
+    });
+    panel.el('dailyToggle')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      panel.setDailyQuotesOpen(!panel.showDailyQuotes);
+    });
+    panel.syncMarketRowVisibility();
   }
 }
 
@@ -2046,10 +2554,9 @@ async function refreshVisibleSnapshots() {
   refreshing = true;
   let any = false;
   try {
-    // 키움 호출 제한 고려: 칸별 순차 조회
-    for (const p of visiblePanels()) {
-      if (await p.refreshSnapshot()) any = true;
-    }
+    // 키움 한도 절약: 활성 칸만 (숨은 칸·비활성 칸은 스킵)
+    const p = activePanel();
+    if (p && p.isVisible() && await p.refreshSnapshot()) any = true;
   } finally {
     refreshing = false;
   }

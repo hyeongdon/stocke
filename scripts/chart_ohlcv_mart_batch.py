@@ -67,8 +67,8 @@ RETRY_DELAY_SEC = 30.0
 
 # 깊게(연속조회로 INTERVAL_BARS 까지) 받는 종목 수 상한 — 실행(run)·간격당.
 # 이력이 MIN_DEPTH 미만인 종목만 대상이며, 그 외에는 최신 1페이지만 받아 기존 이력과 병합한다.
-# 일봉은 매 평일, 주·월봉은 주 1회 실행되므로 주·월봉 예산을 더 크게 둔다. 0 = 무제한.
-DEEP_BUDGET_DEFAULT = {"1D": 400, "1W": 1500, "1MO": 1500}
+# 0 = 무제한(얕은 종목은 전부 깊게). 이미 MIN_DEPTH 이상·FULL_SOURCE 종목은 최신 1페이지만.
+DEEP_BUDGET_DEFAULT = {"1D": 0, "1W": 0, "1MO": 0}
 
 
 def setup_logging() -> None:
@@ -113,7 +113,7 @@ def parse_args() -> argparse.Namespace:
         "--deep-budget",
         type=int,
         default=None,
-        help="간격당 '깊게 받기'(연속조회) 종목 수 상한. 미지정=간격별 기본(일400·주1500·월1500), 0=무제한. "
+        help="간격당 '깊게 받기'(연속조회) 종목 수 상한. 미지정=간격별 기본(전부 무제한), 0=무제한. "
         "이력이 얕은 종목만 대상, 나머지는 최신 1페이지만 받아 기존 이력과 병합",
     )
     p.add_argument("--workers", type=int, default=2, help="동시 워커 수(기본: 2)")
@@ -257,8 +257,8 @@ def load_universe(args: argparse.Namespace) -> Tuple[date, List[Dict[str, str]]]
 class FetchPlan:
     """종목×간격별 '깊게 받기 / 최신 1페이지만' 결정 + 간격당 깊게 받기 예산.
 
-    깊게 받기: 이력이 MIN_DEPTH 미만(그리고 키움 이력을 끝까지 받은 종목이 아님)일 때, 예산이 남아 있으면
-    연속조회로 INTERVAL_BARS 까지. 그 외: 최신 1페이지(max_bars=None)만 받아 기존 이력과 병합.
+    깊게 받기: 이력이 MIN_DEPTH 미만(그리고 키움 이력을 끝까지 받은 종목이 아님)일 때, 예산이
+    남아 있거나 무제한이면 연속조회로 INTERVAL_BARS 까지. 그 외: 최신 1페이지만 받아 병합.
     """
 
     def __init__(
@@ -293,7 +293,7 @@ def resolve_budget(args: argparse.Namespace, intervals: Sequence[str]) -> Dict[s
 
 
 def prioritize_universe(items: List[Dict[str, str]], favorites: set) -> List[Dict[str, str]]:
-    """분석 즐겨찾기를 먼저 (깊게 받기 예산과 최신화가 즐겨찾기부터 소진·적용되도록), 나머지는 코드순."""
+    """분석 즐겨찾기를 먼저 (깊게 받기·최신화가 즐겨찾기부터 적용되도록), 나머지는 코드순."""
     return sorted(items, key=lambda x: (0 if x["stock_code"] in favorites else 1, x["stock_code"]))
 
 

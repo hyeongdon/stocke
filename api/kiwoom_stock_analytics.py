@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import time
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from api.kiwoom_api_shared import _parse_kiwoom_int, logger
 from utils.datetime_kst import now_kst
 
 __all__ = ["_StockAnalyticsMixin"]
+
+# 호가/시세 스냅샷 짧은 TTL — 자동갱신·멀티패널이 같은 종목을 연달아 칠 때 키움 한도 절약
+_SNAPSHOT_CACHE_TTL_SEC = 3.0
+_snapshot_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 
 class _StockAnalyticsMixin:
@@ -176,6 +181,14 @@ class _StockAnalyticsMixin:
         if not code:
             return {"success": False, "error": "종목코드가 비어 있습니다."}
 
+        now_ts = time.time()
+        cached = _snapshot_cache.get(code)
+        if cached and (now_ts - cached[0]) < _SNAPSHOT_CACHE_TTL_SEC:
+            hit = cached[1]
+            if hit.get("success"):
+                logger.debug(f"[SNAPSHOT_CACHE_HIT] stock_code={code}, age={now_ts - cached[0]:.2f}s")
+                return hit
+
         logger.info(f"[SNAPSHOT_START] stock_code={code}")
 
         basic_resp = await self._request_stockinfo_tr("ka10006", {"stk_cd": code})
@@ -291,7 +304,9 @@ class _StockAnalyticsMixin:
             f"orderbook_rows={len(snapshot.get('orderbook', []))}, "
             f"orderbook_live={snapshot.get('orderbook_live')}, warnings={snapshot.get('warnings', [])}"
         )
-        return {"success": True, "snapshot": snapshot}
+        result = {"success": True, "snapshot": snapshot}
+        _snapshot_cache[code] = (time.time(), result)
+        return result
 
     async def get_stock_institution_foreign_net(self, stock_code: str) -> Dict:
         """종목별 기관·외인 일별 순매매 (ka10009, 필요 시 ka10045 보정).

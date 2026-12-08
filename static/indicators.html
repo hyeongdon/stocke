@@ -20,7 +20,7 @@
     }
   </script>
   <link rel="stylesheet" href="/static/dashboard.css?v=149">
-  <link rel="stylesheet" href="/static/indicators.css?v=8">
+  <link rel="stylesheet" href="/static/indicators.css?v=10">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -51,7 +51,7 @@
         <div class="ind-section-copy">
           <div class="ind-kicker"><span class="ind-live-dot"></span>MARKET LIQUIDITY</div>
           <h3>증시자금</h3>
-          <div class="hint">금융투자협회 FreeSIS · 전 영업일 기준 · 조원 단위, 반대매매 비중은 %</div>
+          <div class="hint">금융투자협회 FreeSIS · 전 영업일 기준 · 조원/% · 코스피·코스닥은 구간 첫날=100으로 겹침</div>
           <div class="ind-updated" id="fundsUpdated"></div>
         </div>
         <div class="ind-grain-switch ind-range-switch" role="tablist" aria-label="조회 기간">
@@ -66,19 +66,20 @@
         </div>
       </div>
       <div class="card-body">
+        <div class="ind-index-tiles" id="indexTiles">지수 불러오는 중...</div>
         <div class="ind-fund-tiles" id="fundTiles">불러오는 중...</div>
         <div class="ind-fund-charts">
           <div class="ind-chart-panel">
             <div class="ind-chart-heading">
-              <div><h4>증시 대기자금</h4><span>투자자예탁금과 신용융자 잔고</span></div>
-              <span class="ind-chart-unit">단위 · 조원</span>
+              <div><h4>증시 대기자금</h4><span>예탁금·신용 + 코스피·코스닥(점선, 기준=100)</span></div>
+              <span class="ind-chart-unit">조원 · 지수</span>
             </div>
             <div class="ind-chart-canvas"><canvas id="fundChart"></canvas></div>
           </div>
           <div class="ind-chart-panel">
             <div class="ind-chart-heading">
-              <div><h4>시장 부담 지표</h4><span>반대매매 금액과 비중</span></div>
-              <span class="ind-chart-unit">억원 · %</span>
+              <div><h4>시장 부담 지표</h4><span>반대매매 + 코스피·코스닥(점선, 기준=100)</span></div>
+              <span class="ind-chart-unit">억원 · % · 지수</span>
             </div>
             <div class="ind-chart-canvas"><canvas id="forcedChart"></canvas></div>
           </div>
@@ -153,7 +154,7 @@
   </div>
 
   <script src="/static/indicators.js?v=4"></script>
-  <script src="/static/indicators_funds.js?v=4"></script>
+  <script src="/static/indicators_funds.js?v=7"></script>
   <script src="/static/indicators_hs_map.js?v=1"></script>
 </body>
 </html>

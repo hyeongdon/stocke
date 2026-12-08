@@ -1029,8 +1029,8 @@ def _with_investor_snapshot(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _closes_from_chart_rows(rows: object) -> List[float]:
-    """네이버 일봉 차트 JSON → 날짜순 종가."""
+def _points_from_chart_rows(rows: object) -> List[Dict[str, Any]]:
+    """네이버 일봉 차트 JSON → 날짜순 {date, close}."""
     if not isinstance(rows, list):
         return []
     by_day: Dict[str, float] = {}
@@ -1041,7 +1041,12 @@ def _closes_from_chart_rows(rows: object) -> List[float]:
         close = _to_float(row.get("closePrice"))
         if ymd and close is not None and close > 0:
             by_day[ymd] = round(close, 2)
-    return [by_day[d] for d in sorted(by_day)]
+    return [{"date": d, "close": by_day[d]} for d in sorted(by_day)]
+
+
+def _closes_from_chart_rows(rows: object) -> List[float]:
+    """네이버 일봉 차트 JSON → 날짜순 종가."""
+    return [float(p["close"]) for p in _points_from_chart_rows(rows)]
 
 
 def _downsample_closes(closes: List[float], limit: int = _YEAR_POINTS) -> List[float]:
@@ -1053,7 +1058,19 @@ def _downsample_closes(closes: List[float], limit: int = _YEAR_POINTS) -> List[f
     return [closes[i] for i in idxs]
 
 
-def _fetch_index_year_closes(market: str, code: str) -> List[float]:
+def _downsample_points(
+    points: List[Dict[str, Any]], limit: int = _YEAR_POINTS
+) -> List[Dict[str, Any]]:
+    """양 끝은 유지하고 사이만 균등하게 줄인다(날짜 유지)."""
+    n = len(points)
+    if n <= limit or limit < 2:
+        return [dict(p) for p in points]
+    idxs = sorted({int(round(i * (n - 1) / (limit - 1))) for i in range(limit)})
+    return [dict(points[i]) for i in idxs]
+
+
+def _fetch_index_year_points(market: str, code: str) -> List[Dict[str, Any]]:
+    """오버레이용 일봉은 날짜를 유지한 채 전부 보관한다."""
     end = kst_today()
     start = end - timedelta(days=_YEAR_LOOKBACK_DAYS)
     resp = requests.get(
@@ -1067,34 +1084,51 @@ def _fetch_index_year_closes(market: str, code: str) -> List[float]:
         headers=HEADERS,
     )
     resp.raise_for_status()
-    return _downsample_closes(_closes_from_chart_rows(resp.json()))
+    return _points_from_chart_rows(resp.json())
 
 
-def _fetch_year_closes_map() -> Dict[str, List[float]]:
-    out: Dict[str, List[float]] = {}
+def _fetch_index_year_closes(market: str, code: str) -> List[float]:
+    return _downsample_closes(
+        [float(p["close"]) for p in _fetch_index_year_points(market, code)]
+    )
+
+
+def _fetch_year_closes_map() -> Dict[str, List[Dict[str, Any]]]:
+    """키 → [{date, close}, ...] (대시보드 스파크·지표 오버레이 공용)."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         futs = {
-            pool.submit(_fetch_index_year_closes, market, code): key
+            pool.submit(_fetch_index_year_points, market, code): key
             for key, market, code in _YEAR_SPECS
         }
         for fut in as_completed(futs):
             key = futs[fut]
             try:
-                closes = fut.result()
+                points = fut.result()
             except Exception:
-                closes = []
-            if len(closes) >= 2:
-                out[key] = closes
+                points = []
+            if len(points) >= 2:
+                out[key] = points
     return out
 
 
-def _cached_year_closes(force: bool = False) -> Dict[str, List[float]]:
+def _is_dated_point_series(raw: object) -> bool:
+    if not isinstance(raw, list) or len(raw) < 2:
+        return False
+    first = raw[0]
+    return isinstance(first, dict) and bool(first.get("date")) and first.get("close") is not None
+
+
+def _cached_year_closes(force: bool = False) -> Dict[str, List[Dict[str, Any]]]:
     now = time.time()
     with _YEAR_LOCK:
         series = _YEAR_CACHE.get("series")
         age = now - float(_YEAR_CACHE.get("at") or 0)
         ttl = _YEAR_CACHE_TTL_SEC if _YEAR_CACHE.get("ok") else _YEAR_FAIL_TTL_SEC
-        if not force and isinstance(series, dict) and age < ttl:
+        dated_ok = isinstance(series, dict) and any(
+            _is_dated_point_series(v) for v in series.values()
+        )
+        if not force and dated_ok and age < ttl:
             return series
     loaded = _fetch_year_closes_map()
     with _YEAR_LOCK:
@@ -1102,6 +1136,22 @@ def _cached_year_closes(force: bool = False) -> Dict[str, List[float]]:
         _YEAR_CACHE["series"] = loaded
         _YEAR_CACHE["ok"] = bool(loaded)
         return loaded
+
+
+def _closes_from_points(points: object) -> List[float]:
+    if not isinstance(points, list):
+        return []
+    out: List[float] = []
+    for p in points:
+        if isinstance(p, dict):
+            close = _to_float(p.get("close"))
+            if close is not None and close > 0:
+                out.append(round(close, 2))
+        else:
+            close = _to_float(p)
+            if close is not None and close > 0:
+                out.append(round(close, 2))
+    return out
 
 
 def _with_live_tail(closes: List[float], value: object) -> List[float]:
@@ -1116,13 +1166,46 @@ def _with_live_tail(closes: List[float], value: object) -> List[float]:
     return list(closes) + [live]
 
 
-def _peek_year_closes() -> Dict[str, List[float]]:
+def _with_live_tail_points(
+    points: List[Dict[str, Any]], value: object
+) -> List[Dict[str, Any]]:
+    """날짜 있는 일봉 끝에 오늘 현재가를 붙인다."""
+    base = [dict(p) for p in points if isinstance(p, dict)]
+    closes = _closes_from_points(base)
+    tailed = _with_live_tail(closes, value)
+    if len(tailed) <= len(base):
+        return base
+    today = kst_today().isoformat()
+    if base and str(base[-1].get("date") or "") == today:
+        base[-1] = {"date": today, "close": tailed[-1]}
+        return base
+    return base + [{"date": today, "close": tailed[-1]}]
+
+
+def _peek_year_closes() -> Dict[str, List[Dict[str, Any]]]:
     """이미 워밍된 1년 종가만 반환. 네트워크 호출 없음."""
     with _YEAR_LOCK:
         series = _YEAR_CACHE.get("series")
         if isinstance(series, dict) and series:
             return series
     return {}
+
+
+def fetch_index_year_points(
+    keys: Optional[List[str]] = None,
+    force: bool = False,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """지표 오버레이용 일봉({date, close}). 캐시 없으면 동기 조회."""
+    wanted = {str(k).lower() for k in (keys or ["kospi", "kosdaq"])}
+    series = _cached_year_closes(force=force)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for key, points in (series or {}).items():
+        k = str(key).lower()
+        if k not in wanted:
+            continue
+        if _is_dated_point_series(points):
+            out[k] = [dict(p) for p in points]
+    return out
 
 
 def _with_year_closes(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1134,9 +1217,12 @@ def _with_year_closes(payload: Dict[str, Any]) -> Dict[str, Any]:
     indices: List[Dict[str, Any]] = []
     for row in payload.get("indices") or []:
         item = dict(row)
-        closes = series.get(str(item.get("key") or "").lower())
-        if closes:
-            item["year_closes"] = _with_live_tail(closes, item.get("value"))
+        points = series.get(str(item.get("key") or "").lower())
+        if points:
+            pts = _with_live_tail_points(points, item.get("value"))
+            item["year_points"] = pts
+            # 대시보드 스파크는 포인트 수 제한, 지표 오버레이는 일봉 전체
+            item["year_closes"] = _downsample_closes(_closes_from_points(pts))
         indices.append(item)
     out["indices"] = indices
     return out
@@ -1145,6 +1231,7 @@ def _with_year_closes(payload: Dict[str, Any]) -> Dict[str, Any]:
 def _strip_index_row_for_disk(row: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(row)
     item.pop("year_closes", None)
+    item.pop("year_points", None)
     item.pop("investor", None)
     item.pop("investor_intraday", None)
     item.pop("intraday_bars", None)

@@ -3511,6 +3511,11 @@ async def _load_ohlcv_rows(
     return rows, "kiwoom"
 
 
+# 장중 일봉 라이브 보강(ka10081) — 종목당 짧은 TTL로 재조회·주봉(일봉 병합) 중복 호출 줄임
+_LIVE_DAILY_CACHE_TTL_SEC = 45.0
+_live_daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+
 async def _append_live_daily_bars(
     stock_code: str, rows: List[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], bool]:
@@ -3523,14 +3528,22 @@ async def _append_live_daily_bars(
     if last_d is not None and settled is not None and last_d >= settled:
         return rows, False
 
-    try:
-        raw = await kiwoom_api.get_stock_chart_data(
-            stock_code, "1D", allow_off_hours=True,
-        )
-    except Exception as e:
-        logger.debug(f"오늘 일봉 조회 실패 ({stock_code}): {e}")
-        return rows, False
-    live = _parse_chart_rows(raw)
+    code = str(stock_code or "").strip().zfill(6)
+    now_ts = time.time()
+    cached = _live_daily_cache.get(code)
+    if cached and (now_ts - cached[0]) < _LIVE_DAILY_CACHE_TTL_SEC:
+        live = cached[1]
+    else:
+        try:
+            raw = await kiwoom_api.get_stock_chart_data(
+                stock_code, "1D", allow_off_hours=True,
+            )
+        except Exception as e:
+            logger.debug(f"오늘 일봉 조회 실패 ({stock_code}): {e}")
+            return rows, False
+        live = _parse_chart_rows(raw)
+        _live_daily_cache[code] = (now_ts, live)
+
     newer = [r for r in live if last_d is None or ((d := row_date(r)) is not None and d > last_d)]
     if not newer:
         return rows, False
@@ -4252,6 +4265,21 @@ async def indicators_market_funds(force: bool = False):
     except Exception as e:
         logger.error(f"indicators market-funds 오류: {e}")
         raise HTTPException(status_code=502, detail="증시자금 조회 실패")
+
+
+@app.get("/indicators/index-year")
+async def indicators_index_year(force: bool = False):
+    """코스피·코스닥 1년 일봉(날짜 포함). 증시자금 차트 오버레이용."""
+    try:
+        from utils.market_indices import fetch_index_year_points
+
+        series = await asyncio.to_thread(
+            fetch_index_year_points, ["kospi", "kosdaq"], force
+        )
+        return {"success": True, "series": series}
+    except Exception as e:
+        logger.error(f"indicators index-year 오류: {e}")
+        raise HTTPException(status_code=502, detail="지수 일봉 조회 실패")
 
 
 @app.get("/theme-map/keywords/{keyword}/stocks")
@@ -5192,6 +5220,7 @@ async def get_stock_snapshot(stock_code: str, include_debug: bool = False):
             "volume": snapshot.get("volume", 0),
             "orderbook_time": snapshot.get("orderbook_time", ""),
             "orderbook": snapshot.get("orderbook", []),
+            "orderbook_live": snapshot.get("orderbook_live", True),
             "warnings": snapshot.get("warnings", []),
             "timestamp": kst_now_iso(),
         }

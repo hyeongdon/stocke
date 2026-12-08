@@ -316,5 +316,102 @@ class LoadOhlcvRowsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.kiwoom_calls), 1)
 
 
+class AppendLiveDailyCacheTests(unittest.IsolatedAsyncioTestCase):
+    """장중 일봉 라이브 보강은 종목당 짧은 TTL 캐시를 쓴다."""
+
+    @classmethod
+    def setUpClass(cls):
+        import core.main as m
+
+        cls.m = m
+
+    def setUp(self):
+        m = self.m
+        m._live_daily_cache.clear()
+        self.kiwoom_calls = []
+
+        class _K:
+            async def get_stock_chart_data(inner, code, interval, max_bars=None, **kw):
+                self.kiwoom_calls.append((code, interval))
+                await asyncio.sleep(0)
+                # 마트 last(2025-01-01…)보다 새 봉 1개
+                return _rows(2) + [
+                    {"timestamp": "2026-12-08", "open": 100, "high": 110,
+                     "low": 90, "close": 105, "volume": 1000},
+                ]
+
+        p = mock.patch.object(m, "kiwoom_api", _K())
+        p.start()
+        self.addCleanup(p.stop)
+        p2 = mock.patch(
+            "utils.market_hours.daily_bar_settled_date",
+            return_value=None,  # 장중 → 보강 경로 진입
+        )
+        p2.start()
+        self.addCleanup(p2.stop)
+
+    async def test_second_append_uses_cache(self):
+        base = _rows(3)
+        out1, appended1 = await self.m._append_live_daily_bars("005930", list(base))
+        out2, appended2 = await self.m._append_live_daily_bars("005930", list(base))
+        self.assertTrue(appended1)
+        self.assertTrue(appended2)
+        self.assertEqual(len(self.kiwoom_calls), 1, "TTL 안에서는 키움을 한 번만")
+        self.assertEqual(len(out1), len(out2))
+        self.assertGreater(len(out1), len(base))
+
+
+class SnapshotCacheTests(unittest.IsolatedAsyncioTestCase):
+    """스냅샷 3초 TTL — 연달아 같은 종목을 치면 TR 재호출 없음."""
+
+    def setUp(self):
+        import api.kiwoom_stock_analytics as sa
+
+        self.sa = sa
+        sa._snapshot_cache.clear()
+        self.tr_calls = []
+
+        api = KiwoomAPI.__new__(KiwoomAPI)
+
+        async def _tr(api_id, body):
+            self.tr_calls.append(api_id)
+            await asyncio.sleep(0)
+            if api_id == "ka10006":
+                return {
+                    "success": True,
+                    "endpoint": "x",
+                    "data": {
+                        "stk_nm": "삼성전자",
+                        "cur_prc": "70000",
+                        "pred_pre": "1000",
+                        "flu_rt": "1.45",
+                        "trde_qty": "100",
+                    },
+                }
+            return {
+                "success": True,
+                "endpoint": "y",
+                "data": {
+                    "bid_req_base_tm": "100000",
+                    "askp_fpr_sel_qty": "1",
+                    "askp_fpr_bid": "70100",
+                    "bidp_fpr_sel_qty": "2",
+                    "bidp_fpr_bid": "70000",
+                },
+            }
+
+        api._request_stockinfo_tr = _tr
+        api.get_current_price = mock.AsyncMock(return_value=None)
+        self.api = api
+
+    async def test_cache_hit_skips_tr(self):
+        first = await self.api.get_stock_snapshot("005930")
+        second = await self.api.get_stock_snapshot("005930")
+        self.assertTrue(first.get("success"))
+        self.assertTrue(second.get("success"))
+        self.assertEqual(self.tr_calls.count("ka10006"), 1)
+        self.assertEqual(self.tr_calls.count("ka10004"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

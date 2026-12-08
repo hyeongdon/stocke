@@ -271,7 +271,8 @@ class BatchFetchPlanTests(unittest.IsolatedAsyncioTestCase):
     def test_resolve_budget(self):
         b = self.b
         ns = mock.Mock(deep_budget=None)
-        self.assertEqual(b.resolve_budget(ns, ["1D", "1W", "1MO"]), {"1D": 400, "1W": 1500, "1MO": 1500})
+        # 기본값 0 = 간격 전부 무제한(얕은 종목 전체 딥적재)
+        self.assertEqual(b.resolve_budget(ns, ["1D", "1W", "1MO"]), {"1D": None, "1W": None, "1MO": None})
         ns = mock.Mock(deep_budget=0)
         self.assertEqual(b.resolve_budget(ns, ["1D"]), {"1D": None})
         ns = mock.Mock(deep_budget=50)

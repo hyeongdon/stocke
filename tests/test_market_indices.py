@@ -18,6 +18,7 @@ from utils.market_indices import (
     _downsample_closes,
     _with_live_tail,
     _with_year_closes,
+    fetch_index_year_points,
     _downsample_investor_intraday,
     _fetch_investor_daily,
     _fetch_investor_intraday,
@@ -1144,24 +1145,53 @@ class YearChartTests(unittest.TestCase):
     @mock.patch("utils.market_indices._fetch_year_closes_map")
     def test_year_cache_and_attach(self, mock_fetch):
         mock_fetch.return_value = {
-            "kospi": [100.0, 120.0],
-            "dow": [30000.0, 31000.0],
+            "kospi": [
+                {"date": "2025-01-02", "close": 100.0},
+                {"date": "2025-06-02", "close": 120.0},
+            ],
+            "dow": [
+                {"date": "2025-01-02", "close": 30000.0},
+                {"date": "2025-06-02", "close": 31000.0},
+            ],
         }
         first = _cached_year_closes()
         again = _cached_year_closes()
-        self.assertEqual(first["kospi"], [100.0, 120.0])
+        self.assertEqual(first["kospi"][0]["close"], 100.0)
         mock_fetch.assert_called_once()
         self.assertIs(again, first)
-        out = _with_year_closes({
-            "indices": [
-                {"key": "kospi", "value": 130.0},
-                {"key": "vix", "value": 18.0},
-                {"key": "dow", "value": 31000.0},
-            ]
-        })
+        with mock.patch("utils.market_indices.kst_today") as mock_today:
+            mock_today.return_value = mock.Mock(isoformat=lambda: "2025-12-01")
+            out = _with_year_closes({
+                "indices": [
+                    {"key": "kospi", "value": 130.0},
+                    {"key": "vix", "value": 18.0},
+                    {"key": "dow", "value": 31000.0},
+                ]
+            })
         self.assertEqual(out["indices"][0]["year_closes"], [100.0, 120.0, 130.0])
+        self.assertEqual(
+            out["indices"][0]["year_points"][-1],
+            {"date": "2025-12-01", "close": 130.0},
+        )
         self.assertNotIn("year_closes", out["indices"][1])
         self.assertEqual(out["indices"][2]["year_closes"], [30000.0, 31000.0])
+
+    @mock.patch("utils.market_indices._fetch_year_closes_map")
+    def test_fetch_index_year_points_filters_keys(self, mock_fetch):
+        mock_fetch.return_value = {
+            "kospi": [
+                {"date": "2025-01-02", "close": 100.0},
+                {"date": "2025-06-02", "close": 120.0},
+            ],
+            "nasdaq": [
+                {"date": "2025-01-02", "close": 20000.0},
+                {"date": "2025-06-02", "close": 21000.0},
+            ],
+        }
+        out = fetch_index_year_points(["kospi", "kosdaq"])
+        self.assertIn("kospi", out)
+        self.assertNotIn("nasdaq", out)
+        self.assertEqual(out["kospi"][-1]["close"], 120.0)
 
 
 if __name__ == "__main__":
