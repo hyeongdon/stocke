@@ -41,6 +41,35 @@
 .ld-main {
   display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 14px; align-items: start;
 }
+/* 오른쪽 상세가 길어도 왼쪽 목록이 화면 안에 남아 있게 */
+@media (min-width: 1101px) {
+  .ld-list-card {
+    --ld-sticky-top: calc(var(--dash-topbar-h, 50px) + 8px);
+    position: sticky;
+    top: var(--ld-sticky-top);
+    max-height: calc(100dvh - var(--ld-sticky-top) - 12px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    z-index: 4;
+  }
+  .ld-embedded .ld-list-card,
+  .sl-embedded .ld-list-card {
+    /* iframe 안에서는 상단바가 짧게 남는 편이라 여백만 둠 */
+    --ld-sticky-top: 10px;
+  }
+  .ld-list-card > .card-head,
+  .ld-list-card > .ld-legend {
+    flex: 0 0 auto;
+  }
+  .ld-list-card > .ld-table-wrap,
+  .ld-list-card > .ld-plan-cards {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+}
 .ld-table-wrap { padding: 0; overflow-x: auto; }
 .ld-filter { display: flex; gap: 4px; flex-wrap: wrap; }
 .ld-filter .btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-bright); }

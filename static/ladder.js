@@ -71,6 +71,7 @@
   const state = {
     data: null,
     selectedId: null,
+    pendingSelectId: null,
     filter: 'all',
     busy: false,
     quote: null,
@@ -1042,6 +1043,11 @@
       state.data = await api('GET', '/api/ladder/state' + (force ? '?force=true' : ''));
       if (gen !== loadGen) return;
       const ps = plans();
+      if (state.pendingSelectId) {
+        const want = state.pendingSelectId;
+        state.pendingSelectId = null;
+        if (ps.some((p) => p.id === want)) state.selectedId = want;
+      }
       if (!ps.some((p) => p.id === state.selectedId)) {
         const first = ps.find((p) => p.status !== 'DONE') || ps[0];
         state.selectedId = first ? first.id : null;
@@ -1606,9 +1612,16 @@
 
   function openFromQuery() {
     const q = new URLSearchParams(location.search);
+    const planId = (q.get('plan') || '').trim();
+    const keepEmbed = q.get('embed') === '1' ? '?embed=1' : '';
+    if (planId) {
+      history.replaceState(null, '', location.pathname + keepEmbed);
+      state.pendingSelectId = planId;
+      return;
+    }
     const code = (q.get('code') || '').trim();
     if (q.get('from') !== 'split' || !/^\d{6}$/.test(code)) return;
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + keepEmbed);
     resetForm();
     fillForm({
       code: code,

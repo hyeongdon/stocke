@@ -152,6 +152,8 @@ class SplitPlanner {
     this.open = false;
     this.plan = defaultSplitPlan();
     this.currentPrice = 0;
+    this.activePlan = null;
+    this._planFetchGen = 0;
     this.lines = [];
     this.drag = null;
     this.boundHost = null;
@@ -177,6 +179,7 @@ class SplitPlanner {
       this.plan.open = this.open;
       this.save();
     }
+    if (this.open) this.refreshActivePlan();
     this.render();
     this.drawLines();
     requestAnimationFrame(() => this.panel.resizeCharts());
@@ -186,6 +189,7 @@ class SplitPlanner {
     if (code === this.code) return;
     this.code = code;
     this.currentPrice = 0;
+    this.activePlan = null;
     if (!code) {
       this.plan = defaultSplitPlan();
       if (this.open) this.setOpen(false);
@@ -197,6 +201,7 @@ class SplitPlanner {
     }
     const saved = readSplitPlans()[code];
     this.plan = Object.assign(defaultSplitPlan(), saved || {});
+    this.refreshActivePlan();
     if (!!this.plan.open !== this.open) {
       this.setOpen(!!this.plan.open);
       return;
@@ -204,6 +209,26 @@ class SplitPlanner {
     if (this.open && !this.plan.levels.length) this.generate();
     this.render();
     this.drawLines();
+  }
+
+  /** 진행 중(미종료) 매수사다리 계획 — 보유 중이면 등록 대신 이동 */
+  async refreshActivePlan() {
+    const code = this.code;
+    if (!code) {
+      this.activePlan = null;
+      return;
+    }
+    const gen = ++this._planFetchGen;
+    try {
+      const res = await fetch('/api/ladder/state');
+      if (!res.ok) throw new Error('ladder state');
+      const st = await res.json();
+      if (gen !== this._planFetchGen || this.code !== code) return;
+      this.activePlan = (st.plans || []).find((p) => p.code === code && p.status !== 'DONE') || null;
+      if (this.open) this.render();
+    } catch (_) {
+      if (gen !== this._planFetchGen || this.code !== code) return;
+    }
   }
 
   setCurrentPrice(price) {
@@ -274,6 +299,13 @@ class SplitPlanner {
     this.drawLines();
   }
 
+  /** 이미 등록된 매수사다리 감시 화면으로 이동 (해당 계획 선택) */
+  goToLadder() {
+    const plan = this.activePlan;
+    if (!plan || !plan.id) return;
+    window.open(`/ladder?plan=${encodeURIComponent(plan.id)}`, '_blank');
+  }
+
   /** 시나리오 → /ladder 새 계획 모달 프리필 (가격 도달 진입, 등록은 사다리 화면에서 확인 후) */
   toLadder() {
     const p = this.plan;
@@ -303,6 +335,10 @@ class SplitPlanner {
   }
 
   onClick(e) {
+    if (e.target.closest('[data-split-ladder-go]')) {
+      this.goToLadder();
+      return;
+    }
     if (e.target.closest('[data-split-ladder]')) {
       this.toLadder();
       return;
@@ -368,6 +404,12 @@ class SplitPlanner {
       ? '-'
       : `<b class="${cls(r.stopLoss)}">${splitFmt(r.stopLoss)}원 (${splitPct(r.stopRate)})</b>`;
 
+    const hasPlan = !!(this.activePlan && this.activePlan.id);
+    const held = hasPlan && Number(this.activePlan.hold) > 0;
+    const ladderBtn = hasPlan
+      ? `<button type="button" class="btn sm" data-split-ladder-go title="등록된 매수사다리 감시 화면으로 이동${held ? ' (보유 중)' : ''}">매수사다리로 이동 →</button>`
+      : `<button type="button" class="btn sm" data-split-ladder title="이 시나리오로 매수사다리 감시 계획 등록 화면 열기">사다리로 등록 →</button>`;
+
     this.card.innerHTML = `
       <div class="cob-split-head">
         <h3>매수사다리 시나리오</h3>
@@ -385,7 +427,7 @@ class SplitPlanner {
           <button type="button" class="btn sm" data-split-regen title="설정값으로 다시 생성">재생성</button>
           <button type="button" class="btn sm" data-split-add>+ 차수</button>
           <button type="button" class="btn sm" data-split-reset title="기본값으로">초기화</button>
-          <button type="button" class="btn sm" data-split-ladder title="이 시나리오로 매수사다리 감시 계획 등록 화면 열기">사다리로 등록 →</button>
+          ${ladderBtn}
         </div>
       </div>
       <div class="cob-split-table-wrap">
