@@ -24,7 +24,7 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
         "process_needles": ["ensure_server_running.ps1", "MorningServerWatch"],
         "log_file": os.path.join(LOG_DIR, "server_watch.log"),
         "default_schedule": "평일 07:55~08:20",
-        "description": "손절 모니터(08:00) 전 서버 기동·헬스체크 (07:55~08:20 5분 간격, 이후 19:30 자동 종료)",
+        "description": "손절 모니터(08:00) 전 서버 기동·헬스체크 (07:55~08:20 5분 간격, 평일 19:30 자동 종료·토일 제외)",
     },
     {
         "id": "daily_server",
@@ -33,7 +33,7 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
         "process_needles": ["ensure_server_running.ps1", "DailyServerStart"],
         "log_file": os.path.join(LOG_DIR, "server_start.log"),
         "default_schedule": "매일 08:00",
-        "description": "Stocke 서버 자동 기동 · 야간 19:30 자동 종료(SERVER_AUTO_SHUTDOWN_TIME)",
+        "description": "Stocke 서버 자동 기동 · 평일 야간 19:30 자동 종료(SERVER_AUTO_SHUTDOWN_TIME, 토·일 제외)",
     },
     {
         "id": "telegram_alert",

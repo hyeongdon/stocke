@@ -188,7 +188,10 @@ def should_auto_shutdown_server(
     enabled: Optional[bool] = None,
     shutdown_hm: Optional[str] = None,
 ) -> bool:
-    """KST 기준 서버 자동 종료 시각 도달 여부 (기본 19:30 — 손절 모니터 종료 후)."""
+    """KST 기준 서버 자동 종료 시각 도달 여부 (기본 19:30 — 손절 모니터 종료 후).
+
+    토·일(주말)은 제외 — 평일에만 자동 종료한다.
+    """
     if enabled is None:
         try:
             from core.config import Config
@@ -204,6 +207,8 @@ def should_auto_shutdown_server(
         except Exception:
             shutdown_hm = "19:30"
     kst = as_kst(now)
+    if kst.weekday() >= 5:  # 토(5)·일(6)
+        return False
     cutoff = _parse_hm(shutdown_hm, (19, 30))
     return kst.time() >= cutoff
 
