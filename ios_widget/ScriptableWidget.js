@@ -55,40 +55,65 @@ async function createWidget() {
   const widget = new ListWidget();
   widget.backgroundColor = new Color("#131720");
   widget.setPadding(12, 12, 12, 12);
+  widget.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
 
   if (!serverURL || !token) {
     addText(widget, "Stocke 설정 필요", Font.boldSystemFont(16));
     addText(widget, "앱에서 스크립트를 한 번 실행하세요.", Font.systemFont(10), new Color("#aab3c2"));
   } else {
     try {
-      const request = new Request(`${serverURL.replace(/\/+$/, "")}/api/widget-summary`);
+      const requestURL = `${serverURL.replace(/\/+$/, "")}/api/widget-summary?_=${Date.now()}`;
+      const request = new Request(requestURL);
       request.headers = {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
       };
 
       const summary = await request.loadJSON();
-      const pnl = Number(summary.unrealized_pnl) || 0;
-      const pnlColor = pnl >= 0 ? new Color("#34d399") : new Color("#f87171");
+      const signals = Array.isArray(summary.daily_williams_signals)
+        ? summary.daily_williams_signals.slice(0, 10)
+        : [];
 
-      const header = widget.addStack();
-      header.centerAlignContent();
-      addText(header, summary.mock_mode ? "모의" : "실전", Font.boldSystemFont(10),
-        summary.auto_trade_enabled ? new Color("#34d399") : new Color("#fbbf24"));
-      header.addSpacer();
-      addText(header, `${summary.position_count || 0}종목`, Font.systemFont(10), new Color("#aab3c2"));
-
-      widget.addSpacer();
-      addText(widget, signedWon(pnl), Font.boldSystemFont(16), pnlColor);
-
-      const evaluation = Number(summary.evaluation_amount) || 0;
-      addText(widget, `평가금액 ${evaluation.toLocaleString("ko-KR")}원`,
-        Font.systemFont(11), new Color("#e8edf5"));
+      addText(widget, "일봉 윈리엄 매수신호",
+        Font.boldSystemFont(14), new Color("#38bdf8"));
+      widget.addSpacer(4);
 
       if (config.widgetFamily === "medium") {
-        widget.addSpacer();
-        addText(widget, summary.recent_message || "최근 활동 없음",
-          Font.systemFont(10), new Color("#aab3c2"), 2);
+        if (!signals.length) {
+          addText(widget, "대상 종목 없음",
+            Font.boldSystemFont(12), new Color("#aab3c2"));
+        } else {
+          const columns = [[], []];
+          signals.forEach((item, index) => {
+            columns[index % 2].push(item.stock_name || item.stock_code);
+          });
+
+          const row = widget.addStack();
+          row.layoutHorizontally();
+          row.addSpacer();
+
+          [columns[0], columns[1]].forEach((names, columnIndex) => {
+            const column = row.addStack();
+            column.layoutVertically();
+            names.forEach((name) => {
+              addText(column, name, Font.systemFont(11), new Color("#e8edf5"));
+            });
+            if (columnIndex === 0) row.addSpacer(28);
+          });
+
+          row.addSpacer();
+        }
+      } else {
+        const smallSignals = signals.slice(0, 3);
+        if (!smallSignals.length) {
+          addText(widget, "대상 종목 없음",
+            Font.boldSystemFont(12), new Color("#aab3c2"));
+        } else {
+          smallSignals.forEach((item) => {
+            addText(widget, item.stock_name || item.stock_code,
+              Font.systemFont(12), new Color("#e8edf5"));
+          });
+        }
       }
     } catch (error) {
       addText(widget, "Stocke", Font.boldSystemFont(16));

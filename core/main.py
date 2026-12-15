@@ -5333,6 +5333,32 @@ async def get_widget_summary(
     if recent_events:
         recent_message = str(recent_events[0].get("message") or "")
 
+    daily_williams_signals = []
+    try:
+        from utils.condition_code_sets import DAILY_WILLIAMS
+        from utils.fundamental_mart_store import list_latest
+
+        daily_williams = await DAILY_WILLIAMS.get_codes()
+        codes = sorted(daily_williams.get("codes") or [])
+        if codes:
+            result = list_latest(
+                limit=10,
+                offset=0,
+                sort_by="market_cap",
+                sort_desc=True,
+                stock_codes=codes,
+            )
+            daily_williams_signals = [
+                {
+                    "stock_code": str(item.get("stock_code") or "").zfill(6),
+                    "stock_name": str(item.get("stock_name") or ""),
+                }
+                for item in (result.get("items") or [])
+                if item.get("stock_code")
+            ][:10]
+    except Exception as e:
+        logger.warning("위젯 일봉윌리암 종목 조회 실패: %s", e)
+
     return {
         "position_count": len(positions),
         "evaluation_amount": eval_amount,
@@ -5342,6 +5368,7 @@ async def get_widget_summary(
         "auto_trade_enabled": running,
         "mock_mode": Config.KIWOOM_USE_MOCK_ACCOUNT,
         "recent_message": recent_message,
+        "daily_williams_signals": daily_williams_signals,
         "timestamp": kst_now_iso(),
     }
 

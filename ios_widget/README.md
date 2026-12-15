@@ -13,6 +13,7 @@ macOS나 Xcode 없이 iPhone에서 바로 사용할 수 있습니다.
 7. Scriptable 위젯을 선택하고 스크립트를 `ScriptableWidget`으로 지정
 
 위젯은 iOS 정책에 따라 보통 15분~수 시간 간격으로 갱신되며, 위젯을 누르면 대시보드로 이동합니다.
+중형 위젯은 일봉 윈리엄 매수신호 종목을 최대 10개, 작은 위젯은 최대 3개까지 표시합니다.
 
 이 폴더의 Swift 코드는 iPhone의 WidgetKit 홈 화면 위젯 MVP입니다.
 
