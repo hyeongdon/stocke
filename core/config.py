@@ -172,6 +172,8 @@ class Config:
     AUTH_PASSWORD = _env("AUTH_PASSWORD", "zi6")
     AUTH_SESSION_SECRET = _env("AUTH_SESSION_SECRET", "stocke-dev-session-secret-change-me")
     AUTH_SESSION_HOURS = _env_int("AUTH_SESSION_HOURS", 6)
+    # iOS/Android 홈 화면 위젯 전용 읽기 전용 토큰
+    STOCKE_WIDGET_TOKEN = _env("STOCKE_WIDGET_TOKEN", "")
 
     
     # 네이버 뉴스 검색 API 설정

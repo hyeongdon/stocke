@@ -6049,7 +6049,108 @@ function startActivityPolling() {
   }, ACTIVITY_REFRESH_MS);
 }
 
+let mobileWidgetTimer = null;
+let deferredPwaInstallPrompt = null;
+
+async function loadMobileWidget() {
+  if (!$('mobileWidget')) return;
+  const results = await Promise.allSettled([
+    fetchJSON('/account/balance', { timeoutMs: 25000 }),
+    fetchJSON('/positions/?status=HOLDING&limit=100', { timeoutMs: 15000 }),
+    fetchJSON('/trading/activity-log?limit=20', { timeoutMs: 15000 }),
+  ]);
+
+  const account = results[0].status === 'fulfilled' ? results[0].value : null;
+  const positions = results[1].status === 'fulfilled' ? results[1].value : null;
+  const activity = results[2].status === 'fulfilled' ? results[2].value : null;
+
+  if (account) {
+    const breakdown = account.balance_breakdown || {};
+    const holdings = accountHoldingsFromBalance(account);
+    const effectiveTotal = breakdown.effective_total_asset != null
+      ? parseNum(breakdown.effective_total_asset)
+      : parseNum(account.prsm_dpst_aset_amt) || parseNum(account.aset_evlt_amt) || 0;
+    const unrealized = holdings.reduce((sum, holding) => sum + parseNum(holding.pl), 0);
+    $('mobileWidgetAsset').textContent = effectiveTotal ? won(effectiveTotal) : '-';
+    const pnl = $('mobileWidgetPnl');
+    pnl.textContent = `미실현손익 ${pnlStr(unrealized)}`;
+    pnl.className = `mobile-widget-sub ${signClass(unrealized)}`;
+  }
+
+  if (positions) {
+    const count = (positions.items || []).length;
+    $('mobileWidgetPositions').textContent = `${count}종목`;
+  }
+
+  if (activity) {
+    const runtime = activity.runtime || {};
+    const enabled = !!runtime.auto_trade_enabled;
+    const running = enabled && runtime.scanner_running && runtime.buy_executor_running
+      && runtime.stop_loss_running !== false;
+    $('mobileWidgetRunning').textContent = running
+      ? '자동매매 실행 중'
+      : (enabled ? '일부 중지됨' : '자동매매 OFF');
+    const event = (activity.events || []).find((item) => item && item.message);
+    if (event) {
+      $('mobileWidgetEvent').textContent = event.message;
+      $('mobileWidgetEvent').title = event.message;
+    }
+  }
+
+  if ($('mobileWidgetUpdated')) {
+    $('mobileWidgetUpdated').textContent = `갱신 ${new Date().toLocaleTimeString('ko-KR')}`;
+  }
+}
+
+function initMobileWidget() {
+  document.querySelectorAll('[data-widget-tab]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.widgetTab === 'board') switchTab('board');
+      else switchTab('auto');
+    });
+  });
+  loadMobileWidget();
+  if (mobileWidgetTimer) clearInterval(mobileWidgetTimer);
+  mobileWidgetTimer = setInterval(loadMobileWidget, 30000);
+}
+
+function initPwaInstall() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/static/service-worker.js', { scope: '/' }).catch(() => {});
+  }
+
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredPwaInstallPrompt = event;
+    if ($('mobileWidgetInstall')) $('mobileWidgetInstall').hidden = false;
+  });
+
+  const installButton = $('mobileWidgetInstall');
+  if (installButton) {
+    installButton.addEventListener('click', async () => {
+      if (!deferredPwaInstallPrompt) {
+        const isiOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+        toast(isiOS
+          ? 'Safari 공유 메뉴에서 "홈 화면에 추가"를 선택하세요.'
+          : '브라우저 메뉴에서 "앱 설치" 또는 "홈 화면에 추가"를 선택하세요.');
+        return;
+      }
+      deferredPwaInstallPrompt.prompt();
+      await deferredPwaInstallPrompt.userChoice;
+      deferredPwaInstallPrompt = null;
+      installButton.hidden = true;
+    });
+  }
+
+  const isiOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches
+    || window.navigator.standalone === true;
+  if (isiOS && !standalone && installButton) installButton.hidden = false;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  initMobileWidget();
+  initPwaInstall();
   syncDashStickyOffsets();
   try {
     const cached = sessionStorage.getItem('account_mock_mode');

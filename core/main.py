@@ -1,4 +1,4 @@
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 import re
+import hmac
 
 # 차트 생성 import
 import pandas as pd
@@ -5287,6 +5288,62 @@ async def get_stock_investor_history(stock_code: str, days: int = 20):
     except Exception as e:
         logger.error(f"종목별 수급 조회 오류 - stock_code={stock_code}: {e}")
         raise HTTPException(status_code=500, detail="종목별 수급 조회 오류")
+
+@app.get("/api/widget-summary")
+async def get_widget_summary(
+    authorization: Optional[str] = Header(default=None),
+):
+    """iOS 위젯 전용 읽기 전용 요약."""
+    configured = Config.STOCKE_WIDGET_TOKEN.strip()
+    if not configured:
+        raise HTTPException(status_code=503, detail="위젯 토큰이 설정되지 않았습니다")
+
+    scheme, _, supplied = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(supplied.strip(), configured):
+        raise HTTPException(status_code=401, detail="인증에 실패했습니다")
+
+    positions = []
+    settings = None
+    for db in get_db():
+        session = db
+        settings = get_auto_trade_settings_row(session)
+        positions = (
+            session.query(Position)
+            .filter(Position.status == "HOLDING")
+            .order_by(Position.buy_time.desc())
+            .limit(100)
+            .all()
+        )
+        break
+
+    unrealized_pnl = sum(int(p.current_profit_loss or 0) for p in positions)
+    eval_amount = sum(
+        int(p.current_price or p.buy_price or 0) * int(p.buy_quantity or 0)
+        for p in positions
+    )
+    buy_amount = sum(
+        int(p.actual_buy_amount or p.buy_amount or p.buy_price * p.buy_quantity or 0)
+        for p in positions
+    )
+    pnl_rate = (unrealized_pnl / buy_amount * 100) if buy_amount else 0.0
+
+    running = bool(settings and settings.is_enabled)
+    recent_events = merge_activity_events(activity_log.get_recent(20), 20)
+    recent_message = ""
+    if recent_events:
+        recent_message = str(recent_events[0].get("message") or "")
+
+    return {
+        "position_count": len(positions),
+        "evaluation_amount": eval_amount,
+        "buy_amount": buy_amount,
+        "unrealized_pnl": unrealized_pnl,
+        "unrealized_pnl_rate": round(pnl_rate, 2),
+        "auto_trade_enabled": running,
+        "mock_mode": Config.KIWOOM_USE_MOCK_ACCOUNT,
+        "recent_message": recent_message,
+        "timestamp": kst_now_iso(),
+    }
 
 @app.get("/api/status")
 async def get_status():

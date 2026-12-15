@@ -1,9 +1,10 @@
 {
   "name": "Stocke 자동매매",
   "short_name": "Stocke",
-  "start_url": "/",
+  "start_url": "/dashboard?widget=1",
   "scope": "/",
   "display": "standalone",
+  "description": "실시간 보유 종목과 자동매매 상태 요약",
   "background_color": "#131720",
   "theme_color": "#131720",
   "icons": [

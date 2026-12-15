@@ -2139,6 +2139,54 @@ html.mode-real, body.mode-real { --if-price-line: #000; }
   white-space: nowrap;
 }
 .home-recent-time { color: var(--muted); font-size: 10px; }
+.mobile-widget { display: none; }
+.mobile-widget-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+.mobile-widget-stat,
+.mobile-widget-event {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.mobile-widget-stat strong,
+.mobile-widget-event strong {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.mobile-widget-label {
+  display: block;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .35px;
+}
+.mobile-widget-stat strong { font-size: 18px; }
+.mobile-widget-sub {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+.mobile-widget-event {
+  grid-column: 1 / -1;
+}
+.mobile-widget-event strong {
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @media (max-width: 520px) {
   .home-recent-list { grid-template-columns: 1fr; }
 }
@@ -2858,6 +2906,14 @@ html.mode-real, body.mode-real { --if-price-line: #000; }
 /* ===== Mobile / narrow viewport ===== */
 @media (max-width: 768px) {
   body { font-size: 13px; }
+  .mobile-widget { display: block; }
+  .mobile-widget .card-head {
+    flex-direction: row;
+    align-items: center;
+  }
+  .mobile-widget #mobileWidgetInstall {
+    flex: 0 0 auto;
+  }
 
   .topbar {
     padding-left: max(8px, env(safe-area-inset-left, 0px));

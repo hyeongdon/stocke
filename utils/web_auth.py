@@ -141,6 +141,7 @@ def is_public_path(path: str) -> bool:
         "/openapi.json",
         "/redoc",
         "/api/realtime-candles/stats",   # 실시간 구독 현황 (모니터링용)
+        "/api/widget-summary",            # Bearer 위젯 전용 토큰으로 자체 인증
     }:
         return True
     # 홈 화면 앱 아이콘 — iOS가 쿠키 없이 가져간다

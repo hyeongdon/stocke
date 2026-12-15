@@ -42,6 +42,10 @@ AUTH_PASSWORD=zi6
 AUTH_SESSION_SECRET=change-me-to-a-long-random-string
 AUTH_SESSION_HOURS=6
 
+# iOS/Android 홈 화면 위젯 전용 읽기 전용 토큰
+# python -c "import secrets; print(secrets.token_urlsafe(32))"로 생성
+STOCKE_WIDGET_TOKEN=
+
 # 테마 거래대금 맵 (대시보드 · 거래대금순→테마 합산, 15분 캐시)
 THEME_FLOW_STOCK_LIMIT=300
 THEME_FLOW_TOP_N=40

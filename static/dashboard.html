@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="Stocke">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="theme-color" content="#131720">
-  <link rel="stylesheet" href="/static/dashboard.css?v=160">
+  <link rel="stylesheet" href="/static/dashboard.css?v=161">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="/static/recent-pages.js?v=4"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -60,6 +60,32 @@
       </div>
       <div class="auto-subpane active" id="auto-sub-monitor">
         <div class="auto-layout">
+
+        <section class="mobile-widget card compact-card" id="mobileWidget" aria-labelledby="mobileWidgetHeading">
+          <div class="card-head">
+            <div>
+              <h3 id="mobileWidgetHeading">Stocke 요약 위젯</h3>
+              <span class="hint" id="mobileWidgetUpdated">최신 상태 확인 중</span>
+            </div>
+            <button type="button" class="btn sm" id="mobileWidgetInstall" hidden>홈 화면에 추가</button>
+          </div>
+          <div class="mobile-widget-grid" aria-live="polite">
+            <button type="button" class="mobile-widget-stat" data-widget-tab="board">
+              <span class="mobile-widget-label">평가자산</span>
+              <strong id="mobileWidgetAsset">-</strong>
+              <span class="mobile-widget-sub" id="mobileWidgetPnl">손익 -</span>
+            </button>
+            <button type="button" class="mobile-widget-stat" data-widget-tab="auto">
+              <span class="mobile-widget-label">보유 종목</span>
+              <strong id="mobileWidgetPositions">-</strong>
+              <span class="mobile-widget-sub" id="mobileWidgetRunning">자동매매 확인 중</span>
+            </button>
+            <button type="button" class="mobile-widget-event" data-widget-tab="auto">
+              <span class="mobile-widget-label">최근 활동</span>
+              <strong id="mobileWidgetEvent">상태 확인 중</strong>
+            </button>
+          </div>
+        </section>
 
         <section class="home-recent-pages card compact-card" aria-labelledby="recentPagesHeading">
           <div class="card-head">
@@ -452,7 +478,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/dashboard.js?v=214"></script>
+  <script src="/static/dashboard.js?v=215"></script>
   <script src="/static/telegram-price-alert.js?v=3"></script>
 </body>
 </html>
