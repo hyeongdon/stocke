@@ -327,6 +327,25 @@ async def lifespan(app: FastAPI):
     
     if kiwoom_api.authenticate():
         logger.info("키움증권 API 인증 성공")
+
+        async def _prewarm_account_balance():
+            try:
+                account_number = (
+                    config.KIWOOM_MOCK_ACCOUNT_NUMBER
+                    if config.KIWOOM_USE_MOCK_ACCOUNT
+                    else config.KIWOOM_ACCOUNT_NUMBER
+                )
+                if account_number:
+                    await asyncio.wait_for(
+                        kiwoom_api.get_account_balance(account_number),
+                        timeout=15.0,
+                    )
+                    logger.info("계좌 잔고 캐시 백그라운드 워밍 완료")
+            except Exception as e:
+                logger.warning(f"계좌 잔고 캐시 백그라운드 워밍 스킵: {e}")
+
+        asyncio.create_task(_prewarm_account_balance())
+        logger.info("계좌 잔고 캐시 백그라운드 워밍 시작")
         
         # WebSocket 연결 시도
         try:

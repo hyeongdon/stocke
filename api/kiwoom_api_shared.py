@@ -18,6 +18,7 @@ __all__ = [
     "_ACCOUNT_BALANCE_FRESH_SEC",
     "_ACCOUNT_BALANCE_STALE_SEC",
     "_balance_fetch_lock",
+    "_account_cache_epoch",
     "_condition_ws_lock",
     "_CONDITION_SEARCH_MAX_ATTEMPTS",
     "_condition_list_cache",
@@ -90,10 +91,13 @@ _account_balance_cache: dict = {"at": 0.0, "data": None}
 _ACCOUNT_BALANCE_FRESH_SEC = 15
 _ACCOUNT_BALANCE_STALE_SEC = 300
 _balance_fetch_lock: Optional[asyncio.Lock] = None
+_account_cache_epoch = 0
 
 
 def invalidate_account_balance_cache() -> None:
     """매수/매도 주문 직후 — 15초 캐시가 예전 수량으로 포지션을 덮어쓰지 않게 무효화."""
+    global _account_cache_epoch
+    _account_cache_epoch += 1
     _account_balance_cache.clear()
     _account_balance_cache.update({"at": 0.0, "data": None})
 # 조건식 WS(목록/검색) — 동시 연결 시 키움이 Bye/타임아웃으로 끊는 경우 방지

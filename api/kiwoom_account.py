@@ -16,6 +16,7 @@ from api.kiwoom_api_shared import (
     _parse_kiwoom_int,
     _parse_kiwoom_rate,
     _stale_account_balance,
+    _account_cache_epoch,
     invalidate_account_balance_cache,
     logger,
 )
@@ -613,8 +614,10 @@ class _AccountMixin:
         스캐너 LOW 트래픽에 밀려 '계좌 정보 조회 실패'로 매수가 지연되지 않게 한다.
         force_refresh=True면 15초 캐시를 건너뛰고 재조회(체결 직후 동기화용).
         """
+        global _balance_inflight
         if force_refresh:
             invalidate_account_balance_cache()
+        cache_epoch = _account_cache_epoch
 
         now = time.monotonic()
         cached = _account_balance_cache.get("data")
@@ -626,6 +629,30 @@ class _AccountMixin:
             out = dict(cached)
             out["_cached"] = True
             return out
+
+        if not force_refresh and cached:
+            stale = _stale_account_balance("cache_expired")
+            if stale:
+                lock = _get_balance_fetch_lock()
+                async with lock:
+                    if _balance_inflight is None or _balance_inflight.done():
+                        refresh_task = asyncio.create_task(
+                            self._fetch_account_balance(
+                                account_number,
+                                priority=priority,
+                                max_wait=max_wait,
+                                cache_epoch=cache_epoch,
+                            )
+                        )
+                        _balance_inflight = refresh_task
+
+                        def _clear_inflight(done_task: asyncio.Task) -> None:
+                            global _balance_inflight
+                            if _balance_inflight is done_task:
+                                _balance_inflight = None
+
+                        refresh_task.add_done_callback(_clear_inflight)
+                return stale
 
         lock = _get_balance_fetch_lock()
         async with lock:
@@ -640,7 +667,6 @@ class _AccountMixin:
                 out["_cached"] = True
                 return out
 
-            global _balance_inflight
             # force_refresh는 주문 직후 동기화 — 진행 중 조회(체결 전 잔고)를 재사용하지 않음
             if (
                 not force_refresh
@@ -654,6 +680,7 @@ class _AccountMixin:
                         account_number,
                         priority=priority,
                         max_wait=max_wait,
+                        cache_epoch=cache_epoch,
                     )
                 )
                 _balance_inflight = task
@@ -671,6 +698,7 @@ class _AccountMixin:
         *,
         priority: Optional[APIPriority] = None,
         max_wait: float = 8.0,
+        cache_epoch: Optional[int] = None,
     ) -> Dict:
         """계좌 잔고 실제 조회 (get_account_balance에서 단일 inflight로만 호출)."""
         if not self.token_manager.get_valid_token():
@@ -775,6 +803,9 @@ class _AccountMixin:
                 logger.debug(f"계좌 조회 return_code: {return_code}")
                 if return_code == 0:
                     result = self._parse_account_balance_safe(data)
+                    if cache_epoch is not None and cache_epoch != _account_cache_epoch:
+                        logger.debug("계좌 잔고 결과 폐기 — 강제 새로고침 이후 실행된 이전 조회")
+                        return {"_error": "cache_epoch_changed", "_error_msg": "잔고 캐시가 새로고침되었습니다"}
                     _account_balance_cache.clear()
                     _account_balance_cache.update({"at": time.monotonic(), "data": result})
                     return result
