@@ -4,7 +4,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
-import core.main as main
+from core.routers import recent_pages
 from core.models import RecentPage
 
 
@@ -35,24 +35,24 @@ def _request(username):
 
 
 def test_recent_pages_are_counted_and_scoped_by_username(recent_page_db, monkeypatch):
-    monkeypatch.setattr(main, "session_username", lambda session: session["username"])
+    monkeypatch.setattr(recent_pages, "session_username", lambda session: session["username"])
     db = recent_page_db
     first_url = "/static/dashboard.html?tab=trading&sub=ladder"
     reordered_url = "/static/dashboard.html?sub=ladder&tab=trading"
 
-    main.record_recent_page(
-        main.RecentPageVisitRequest(url=first_url, title="매수사다리"),
+    recent_pages.record_recent_page(
+        recent_pages.RecentPageVisitRequest(url=first_url, title="매수사다리"),
         _request("alice"),
         db,
     )
-    main.record_recent_page(
-        main.RecentPageVisitRequest(url=reordered_url, title="매수 사다리"),
+    recent_pages.record_recent_page(
+        recent_pages.RecentPageVisitRequest(url=reordered_url, title="매수 사다리"),
         _request("alice"),
         db,
     )
 
-    alice_pages = main.get_recent_pages(_request("alice"), db)["pages"]
-    bob_pages = main.get_recent_pages(_request("bob"), db)["pages"]
+    alice_pages = recent_pages.get_recent_pages(_request("alice"), db)["pages"]
+    bob_pages = recent_pages.get_recent_pages(_request("bob"), db)["pages"]
 
     assert len(alice_pages) == 1
     assert alice_pages[0]["visitCount"] == 2
@@ -61,9 +61,9 @@ def test_recent_pages_are_counted_and_scoped_by_username(recent_page_db, monkeyp
 
 
 def test_recent_pages_reject_external_urls(recent_page_db):
-    with pytest.raises(main.HTTPException) as exc_info:
-        main.record_recent_page(
-            main.RecentPageVisitRequest(url="https://example.com/", title="외부"),
+    with pytest.raises(recent_pages.HTTPException) as exc_info:
+        recent_pages.record_recent_page(
+            recent_pages.RecentPageVisitRequest(url="https://example.com/", title="외부"),
             _request("alice"),
             recent_page_db,
         )

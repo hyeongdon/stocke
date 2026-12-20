@@ -503,7 +503,7 @@ class AutoTradeScanner:
             # 스캐너 태스크 자기취소는 하지 않음(is_enabled로 idle).
             # 매수 실행기만 멈추고 손절/동기화 루프는 반드시 유지.
             try:
-                from core.main import _schedule_stop_loss_monitoring
+                from core.app_context import _schedule_stop_loss_monitoring
                 from managers.buy_order_executor import buy_order_executor
 
                 _schedule_stop_loss_monitoring()

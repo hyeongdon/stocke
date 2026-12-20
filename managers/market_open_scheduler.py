@@ -123,7 +123,7 @@ class MarketOpenScheduler:
 
         if not in_engine_session(settings, now):
             if engines_running():
-                from core.main import apply_auto_trade_state
+                from core.app_context import apply_auto_trade_state
 
                 await apply_auto_trade_state(False)
                 if self._last_auto_stop_date != today:
@@ -139,7 +139,7 @@ class MarketOpenScheduler:
 
         # 장중: 일일 한도 OFF 등으로 신규매수가 꺼져 있어도 손절/동기화 루프는 유지
         try:
-            from core.main import _schedule_stop_loss_monitoring
+            from core.app_context import _schedule_stop_loss_monitoring
             from managers.stop_loss_manager import stop_loss_manager
 
             if not stop_loss_manager.monitoring_task_running():
@@ -190,7 +190,7 @@ class MarketOpenScheduler:
         logger.info(f"🕗 [MARKET_OPEN] {msg}" + (" · DB is_enabled 갱신" if changed else ""))
 
     async def _apply_auto_trade_state(self):
-        from core.main import apply_auto_trade_state
+        from core.app_context import apply_auto_trade_state
 
         await apply_auto_trade_state(True)
 

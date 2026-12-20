@@ -60,7 +60,7 @@ async def maybe_request_auto_shutdown(now: Optional[object] = None) -> bool:
         hm = "19:00"
 
     try:
-        from core.main import apply_auto_trade_state
+        from core.app_context import apply_auto_trade_state
         await apply_auto_trade_state(False)
     except Exception as e:
         logger.debug(f"[SERVER_SHUTDOWN] auto_trade stop skip: {e}")
@@ -80,8 +80,8 @@ async def maybe_request_auto_shutdown(now: Optional[object] = None) -> bool:
     except Exception as e:
         logger.debug(f"[SERVER_SHUTDOWN] buy executor stop skip: {e}")
     try:
-        import core.main as main_mod
-        api = getattr(main_mod, "kiwoom_api", None)
+        import core.app_context as app_context
+        api = getattr(app_context, "kiwoom_api", None)
         if api is not None:
             await api.graceful_shutdown()
     except Exception as e:

@@ -3,7 +3,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-import core.main as main
+from core.routers import analysis
 from core.models import AnalysisFavorite, AnalysisFavoriteFolder, Position
 
 
@@ -26,7 +26,7 @@ def fav_db():
 
 
 def test_sync_holdings_creates_folder_and_favorites(fav_db, monkeypatch):
-    monkeypatch.setattr(main, "get_account_mode", lambda: "mock")
+    monkeypatch.setattr(analysis, "get_account_mode", lambda: "mock")
     db = fav_db
     db.add(
         Position(
@@ -63,10 +63,10 @@ def test_sync_holdings_creates_folder_and_favorites(fav_db, monkeypatch):
     )
     db.commit()
 
-    items = main.collect_holding_favorite_items_from_positions(db)
+    items = analysis.collect_holding_favorite_items_from_positions(db)
     assert items == {"005930": "삼성전자", "000660": "SK하이닉스"}
 
-    added = main.sync_holdings_into_favorites(db, "alice", items)
+    added = analysis.sync_holdings_into_favorites(db, "alice", items)
     assert added == 2
 
     folders = db.query(AnalysisFavoriteFolder).filter_by(username="alice").all()
@@ -85,7 +85,7 @@ def test_sync_holdings_creates_folder_and_favorites(fav_db, monkeypatch):
     # 미분류면 보유종목 폴더로 이동
     favs["005930"].folder_id = None
     db.commit()
-    moved = main.sync_holdings_into_favorites(db, "alice", items)
+    moved = analysis.sync_holdings_into_favorites(db, "alice", items)
     assert moved == 1
     db.refresh(favs["005930"])
     assert favs["005930"].folder_id == folders[0].id
@@ -96,14 +96,14 @@ def test_sync_holdings_creates_folder_and_favorites(fav_db, monkeypatch):
     db.commit()
     favs["000660"].folder_id = other.id
     db.commit()
-    again = main.sync_holdings_into_favorites(db, "alice", items)
+    again = analysis.sync_holdings_into_favorites(db, "alice", items)
     assert again == 1
     db.refresh(favs["000660"])
     assert favs["000660"].folder_id == folders[0].id
 
 
 def test_holdings_folder_exists_by_default_even_without_holdings(fav_db):
-    added = main.sync_holdings_into_favorites(fav_db, "bob", {})
+    added = analysis.sync_holdings_into_favorites(fav_db, "bob", {})
     assert added == 0
     folders = fav_db.query(AnalysisFavoriteFolder).filter_by(username="bob").all()
     assert len(folders) == 1
@@ -114,14 +114,14 @@ def test_holdings_folder_exists_by_default_even_without_holdings(fav_db):
 def test_legacy_holdings_folder_renamed(fav_db):
     fav_db.add(AnalysisFavoriteFolder(username="carol", name="보유", sort_order=3))
     fav_db.commit()
-    folder = main.ensure_holdings_favorite_folder(fav_db, "carol")
+    folder = analysis.ensure_holdings_favorite_folder(fav_db, "carol")
     fav_db.commit()
     assert folder.name == "보유종목"
     assert fav_db.query(AnalysisFavoriteFolder).filter_by(username="carol").count() == 1
 
 
 def test_collect_holding_items_from_balance_filters_qty():
-    items = main.collect_holding_favorite_items_from_balance(
+    items = analysis.collect_holding_favorite_items_from_balance(
         {
             "stk_acnt_evlt_prst": [
                 {"stk_cd": "A005930", "stk_nm": "삼성전자", "rmnd_qty": "5"},

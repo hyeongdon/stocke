@@ -215,11 +215,11 @@ class FetchMorePagesTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LoadOhlcvRowsTests(unittest.IsolatedAsyncioTestCase):
-    """core.main._load_ohlcv_rows — 마트 즉시 응답 / 백그라운드 보강 / 폴백."""
+    """core.routers.fundamentals._load_ohlcv_rows — 마트 즉시 응답 / 백그라운드 보강 / 폴백."""
 
     @classmethod
     def setUpClass(cls):
-        import core.main as m
+        import core.routers.fundamentals as m
 
         cls.m = m
 
@@ -321,7 +321,7 @@ class AppendLiveDailyCacheTests(unittest.IsolatedAsyncioTestCase):
 
     @classmethod
     def setUpClass(cls):
-        import core.main as m
+        import core.routers.fundamentals as m
 
         cls.m = m
 
