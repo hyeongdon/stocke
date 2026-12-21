@@ -271,25 +271,27 @@ class TestSourceCrossReport(unittest.TestCase):
             def scalar(self):
                 return date(2026, 8, 4)
 
+        tag_names = [(1, "반도체"), (2, "인터넷"), (3, "강관")]
+
         class FakeSess:
             def __init__(self):
                 self._calls = 0
-                self._maps = [
-                    [("005930", "반도체"), ("000660", "반도체")],
-                    [("000660", "반도체"), ("035420", "인터넷")],
-                    [
-                        ("005930", "반도체"),
-                        ("035420", "인터넷"),
-                        ("000970", "강관"),
-                    ],
+                # 소스별: (종목, tag_id) 엣지 조회 → (tag_id, 이름) 태그 조회
+                self._results = [
+                    [("005930", 1), ("000660", 1)],
+                    tag_names,
+                    [("000660", 1), ("035420", 2)],
+                    tag_names,
+                    [("005930", 1), ("035420", 2), ("000970", 3)],
+                    tag_names,
                 ]
 
             def query(self, *a, **k):
                 if self._calls == 0:
                     self._calls += 1
                     return FakeQ([])
-                idx = min(self._calls - 1, len(self._maps) - 1)
-                rows = self._maps[idx]
+                idx = min(self._calls - 1, len(self._results) - 1)
+                rows = self._results[idx]
                 self._calls += 1
                 return FakeQ(rows)
 

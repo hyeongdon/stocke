@@ -430,6 +430,7 @@ function panelTemplate(idx) {
     <section class="card cob-chart-card">
       <div class="card-body cob-chart-body">
         <div class="cob-chart-stack">
+          <div data-role="ohlcLegend" class="cob-ohlc-legend" hidden></div>
           <div data-role="chartHost" class="cob-chart-host" role="img" aria-label="종목 차트"></div>
           <div data-role="rsiPane" class="cob-rsi-pane">
             <div class="cob-rsi-label">RSI(14) <b data-role="rsiLatest">-</b></div>
@@ -518,6 +519,8 @@ class Panel {
     this.vpRaf = null;
     this.lastPayload = null;
     this.padSeries = [];
+    this.hoverIdx = null;
+    this.syncingCrosshair = false;
   }
 
   /** 사다리 가격선용 — 오토스케일에 영향 주지 않음 */
@@ -564,6 +567,8 @@ class Panel {
     this.maSeries = {};
     this.padSeries = [];
     this.lastPayload = null;
+    this.hoverIdx = null;
+    this.showHoverValues(null);
     if (this.split) this.split.onChartDestroyed();
     if (this.sell) this.sell.onChartDestroyed();
   }
@@ -574,6 +579,8 @@ class Panel {
 
   clearChartData(message) {
     this.lastBars = [];
+    this.hoverIdx = null;
+    this.showHoverValues(null);
     [
       this.candleSeries, this.volumeSeries, this.rsiSeries,
       this.macdSeries, this.macdSignalSeries, this.macdHistSeries,
@@ -893,6 +900,155 @@ class Panel {
   bindTimeSync(chart) {
     if (!chart) return;
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => this.syncVisibleRange(chart));
+    chart.subscribeCrosshairMove((param) => this.onCrosshairMove(chart, param));
+  }
+
+  /** 봉 인덱스 기준 조회 테이블 — 모든 차트가 같은 time 축(pad 시리즈)을 공유하므로 logical == 인덱스 */
+  buildHoverIndex(candles, volumes, maMaps, rsiSeries, macd, wr) {
+    const byTime = (pts) => {
+      const m = new Map();
+      (pts || []).forEach((p) => m.set(p.time, p.value));
+      return m;
+    };
+    const ma = {};
+    Object.keys(maMaps || {}).forEach((k) => { ma[k] = byTime(maMaps[k]); });
+    this.hoverIdx = {
+      candles,
+      volume: byTime(volumes),
+      ma,
+      rsi: byTime(rsiSeries),
+      macd: byTime(macd.macd),
+      macdSignal: byTime(macd.signal),
+      wr: byTime(wr.wr),
+      wrSignal: byTime(wr.signal),
+    };
+  }
+
+  seriesForChart(chart) {
+    if (chart === this.chart) return this.candleSeries;
+    if (chart === this.rsiChart) return this.rsiSeries;
+    if (chart === this.macdChart) return this.macdSeries;
+    if (chart === this.wrChart) return this.wrSeries;
+    return null;
+  }
+
+  valueForChart(chart, i) {
+    const idx = this.hoverIdx;
+    const c = idx.candles[i];
+    if (chart === this.chart) return c.close;
+    if (chart === this.rsiChart) return idx.rsi.get(c.time);
+    if (chart === this.macdChart) return idx.macd.get(c.time);
+    if (chart === this.wrChart) return idx.wr.get(c.time);
+    return null;
+  }
+
+  onCrosshairMove(source, param) {
+    if (this.syncingCrosshair) return;
+    const idx = this.hoverIdx;
+    const n = idx ? idx.candles.length : 0;
+    const i = param && param.point && param.logical != null ? Math.round(param.logical) : -1;
+    const inside = n > 0 && i >= 0 && i < n;
+    this.syncingCrosshair = true;
+    try {
+      this.allCharts().forEach((c) => {
+        if (c === source || !this.isChartLive(c)) return;
+        try {
+          const s = this.seriesForChart(c);
+          const v = inside ? this.valueForChart(c, i) : null;
+          if (inside && s && v != null) c.setCrosshairPosition(v, idx.candles[i].time, s);
+          else c.clearCrosshairPosition();
+        } catch (_) { /* ignore */ }
+      });
+    } finally {
+      this.syncingCrosshair = false;
+    }
+    this.showHoverValues(inside ? i : null);
+    if (inside) this.placeHoverLegend(source, param.point);
+  }
+
+  /** 툴팁을 커서 옆에 배치 — 차트 밖으로 나가면 반대편으로 뒤집음 */
+  placeHoverLegend(source, point) {
+    const legend = this.el('ohlcLegend');
+    const host = this.chartHostFor(source);
+    const stack = legend && legend.parentElement;
+    if (!legend || !host || !stack || legend.hidden) return;
+    const sr = stack.getBoundingClientRect();
+    const hr = host.getBoundingClientRect();
+    const x = hr.left - sr.left + point.x;
+    const y = hr.top - sr.top + point.y;
+    const gap = 16;
+    const w = legend.offsetWidth;
+    const h = legend.offsetHeight;
+    let left = x + gap;
+    if (left + w > sr.width - 4) left = x - gap - w;
+    let top = y + gap;
+    if (top + h > sr.height - 4) top = y - gap - h;
+    legend.style.left = `${Math.max(4, left)}px`;
+    legend.style.top = `${Math.max(4, top)}px`;
+  }
+
+  /** 마우스 위치 봉의 가격·지표 표시. i=null 이면 범례 숨기고 지표 라벨은 최신값 복원 */
+  showHoverValues(i) {
+    const legend = this.el('ohlcLegend');
+    const idx = this.hoverIdx;
+    const fix = (v, d) => (v != null && Number.isFinite(Number(v)) ? Number(v).toFixed(d) : '-');
+    const setText = (role, v) => {
+      const el = this.el(role);
+      if (el) el.textContent = v;
+    };
+    if (i == null || !idx || !idx.candles[i]) {
+      if (legend) legend.hidden = true;
+      const last = idx && idx.candles.length ? idx.candles[idx.candles.length - 1].time : null;
+      if (last == null) return;
+      setText('rsiLatest', fix(idx.rsi.get(last), 1));
+      setText('macdLatest', fix(idx.macd.get(last), 2));
+      setText('macdSignalLatest', fix(idx.macdSignal.get(last), 2));
+      setText('wrLatest', fix(idx.wr.get(last), 1));
+      setText('wrSignalLatest', fix(idx.wrSignal.get(last), 1));
+      return;
+    }
+    const c = idx.candles[i];
+    const t = c.time;
+    setText('rsiLatest', fix(idx.rsi.get(t), 1));
+    setText('macdLatest', fix(idx.macd.get(t), 2));
+    setText('macdSignalLatest', fix(idx.macdSignal.get(t), 2));
+    setText('wrLatest', fix(idx.wr.get(t), 1));
+    setText('wrSignalLatest', fix(idx.wrSignal.get(t), 1));
+    if (!legend) return;
+
+    const prev = i > 0 ? idx.candles[i - 1].close : null;
+    const chg = prev ? ((c.close - prev) / prev) * 100 : null;
+    const tone = (v) => (v == null || v === 0 ? '' : (v > 0 ? 'up' : 'down'));
+    const px = (v) => `<b class="${tone(prev != null ? v - prev : null)}">${fmtQty(v)}</b>`;
+    let dateTxt;
+    if (typeof t === 'number') {
+      const d = new Date(t * 1000);
+      const p2 = (x) => String(x).padStart(2, '0');
+      dateTxt = `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+    } else {
+      dateTxt = String(t);
+    }
+    const maParts = Object.keys(idx.ma)
+      .filter((k) => document.querySelector(`.cob-ma input[data-ma="${k}"]:checked`))
+      .map((k) => {
+        const v = idx.ma[k].get(t);
+        return v != null
+          ? `<div class="cob-ohlc-row"><span style="color:${MA_COLORS[k]}">${k.toUpperCase()}</span><b>${fmtQty(v)}</b></div>`
+          : '';
+      })
+      .filter(Boolean);
+    const rsi = idx.rsi.get(t);
+    const row = (label, val) => `<div class="cob-ohlc-row"><span>${label}</span><span>${val}</span></div>`;
+    legend.innerHTML = `
+      <div class="cob-ohlc-date">${esc(dateTxt)}</div>
+      ${row('시가', px(c.open))}
+      ${row('고가', px(c.high))}
+      ${row('저가', px(c.low))}
+      ${row('종가', `${px(c.close)}${chg != null ? ` <b class="${tone(chg)}">${fmtRate(chg)}</b>` : ''}`)}
+      ${row('거래량', `<b>${fmtQty(idx.volume.get(t))}</b>`)}
+      ${rsi != null ? row('RSI', `<b class="cob-ohlc-rsi">${fix(rsi, 1)}</b>`) : ''}
+      ${maParts.join('')}`;
+    legend.hidden = false;
   }
 
   ensureMainChart() {
@@ -1219,6 +1375,8 @@ class Panel {
     if (this.wrSignalSeries) this.wrSignalSeries.setData(wr.signal);
     const pad = candles.map((c) => ({ time: c.time }));
     (this.padSeries || []).forEach((s) => s.setData(pad));
+    this.buildHoverIndex(candles, volumes, maMaps, rsiSeries, macd, wr);
+    this.showHoverValues(null);
     this.setLatestText('macdLatest', macd.macd, 2);
     this.setLatestText('macdSignalLatest', macd.signal, 2);
     this.setLatestText('wrLatest', wr.wr, 1);
@@ -2486,8 +2644,9 @@ function setLayout(n) {
   });
   if (state.activeIdx >= layout) state.activeIdx = 0;
   setActivePanel(state.activeIdx);
+  const loads = [];
   visiblePanels().forEach((p) => {
-    if (p.code && p.loadedKey !== `${p.code}|${p.interval}`) p.load(p.code, { quiet: true });
+    if (p.code && p.loadedKey !== `${p.code}|${p.interval}`) loads.push(p.load(p.code, { quiet: true }));
     requestAnimationFrame(() => {
       p.resizeCharts();
       p.realignTimeScale();
@@ -2495,6 +2654,7 @@ function setLayout(n) {
   });
   persistPanels();
   renderFavorites();
+  return Promise.allSettled(loads);
 }
 
 function buildPanels() {
@@ -2917,11 +3077,15 @@ async function init() {
   setFavPanelOpen(true);
   setupAutoRefresh();
   await loadFavoritesList();
-  setLayout(restorePanels());
+  await setLayout(restorePanels());
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
-  init();
-}
+// 분석 화면(부모)이 첫 차트 로드 이후로 다른 탭 프리패치를 미루는 데 사용
+window.chartReady = new Promise((resolve) => {
+  const run = () => init().catch((e) => console.error('차트 초기화 실패', e)).finally(resolve);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', run);
+  } else {
+    run();
+  }
+});

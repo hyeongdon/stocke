@@ -1013,6 +1013,8 @@ class ThemeTagEdge(Base):
     __table_args__ = (
         UniqueConstraint("stock_code", "tag_id", "source", "observed_at", name="uq_theme_edge_snapshot"),
         Index("idx_theme_edge_tag_stock", "tag_id", "stock_code"),
+        Index("idx_theme_edge_source_biz", "source", "biz_date"),
+        Index("idx_theme_edge_stock_biz", "stock_code", "biz_date"),
     )
 
 
@@ -1938,6 +1940,17 @@ def init_db() -> None:
                     if col_name not in te_cols:
                         conn.execute(text(f"ALTER TABLE theme_tag_edges ADD COLUMN {col_name} {col_def}"))
                         conn.commit()
+                # 170만+ 행 — 없으면 테마지도 조회가 전체 스캔(수십 초)
+                for idx_sql in (
+                    "CREATE INDEX IF NOT EXISTS ix_theme_tag_edges_biz_date ON theme_tag_edges (biz_date)",
+                    "CREATE INDEX IF NOT EXISTS idx_theme_edge_source_biz ON theme_tag_edges (source, biz_date)",
+                    "CREATE INDEX IF NOT EXISTS idx_theme_edge_stock_biz ON theme_tag_edges (stock_code, biz_date)",
+                ):
+                    try:
+                        conn.execute(text(idx_sql))
+                        conn.commit()
+                    except Exception as e:
+                        print(f"theme_tag_edges 인덱스 생성 실패: {e}")
             
             # 기본 전략 데이터 삽입 (없는 경우만)
             strategies_exist = conn.execute(text("SELECT COUNT(*) FROM trading_strategies")).scalar()

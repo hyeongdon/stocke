@@ -28,11 +28,14 @@ class _MarketDataMixin:
     async def get_stock_chart_data(
         self, stock_code: str, period: str = "1D", max_bars: Optional[int] = None,
         *, allow_off_hours: bool = False, cache_ttl_sec: Optional[float] = None,
+        max_slot_wait: Optional[float] = None,
     ):
         """종목 차트 데이터 조회 - 실제 키움 API 사용.
 
         max_bars: 파싱 후 최근 N봉만 유지 (ATR 등 — API는 전체 일봉을 주므로 슬라이스).
         allow_off_hours: True면 일·주·월봉도 장외에 API 호출 (검증·ATR 표시용).
+        max_slot_wait: 지정 시 레이트 리미터 슬롯을 이 시간만 기다리고, 못 받으면 재시도 없이
+            캐시(없으면 [])를 반환한다. 화면 응답을 막으면 안 되는 보조 조회용.
         """
         import time
         from utils.market_hours import is_krx_session
@@ -153,8 +156,13 @@ class _MarketDataMixin:
 
             max_attempts = 3
             slot_wait = 45.0 if allow_off_hours else 6.0
+            if max_slot_wait is not None:
+                slot_wait = max(0.1, float(max_slot_wait))
             for attempt in range(max_attempts):
                 if not await self._acquire_api_slot("chart_data", max_wait=slot_wait, priority=APIPriority.HIGH):
+                    if max_slot_wait is not None:
+                        logger.debug(f"차트 조회 슬롯 {slot_wait:.1f}초 내 확보 실패 — 건너뜀: {cache_key}")
+                        return cached[0] if cached else []
                     logger.warning("차트 조회 슬롯 확보 실패")
                     if attempt < max_attempts - 1:
                         # 분당 한도/간격 — 윈도우가 밀릴 때까지 대기

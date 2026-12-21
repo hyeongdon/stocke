@@ -571,6 +571,8 @@ async def _load_ohlcv_rows(
 
 # 장중 일봉 라이브 보강(ka10081) — 종목당 짧은 TTL로 재조회·주봉(일봉 병합) 중복 호출 줄임
 _LIVE_DAILY_CACHE_TTL_SEC = 45.0
+# 장중 자동매매가 슬롯을 점유하면 수 초 대기 — 차트 응답을 막지 않도록 짧게만 기다리고 오늘 봉은 생략
+_LIVE_DAILY_SLOT_WAIT_SEC = 1.5
 _live_daily_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 
 
@@ -595,12 +597,14 @@ async def _append_live_daily_bars(
         try:
             raw = await kiwoom_api.get_stock_chart_data(
                 stock_code, "1D", allow_off_hours=True,
+                max_slot_wait=_LIVE_DAILY_SLOT_WAIT_SEC,
             )
         except Exception as e:
             logger.debug(f"오늘 일봉 조회 실패 ({stock_code}): {e}")
             return rows, False
         live = _parse_chart_rows(raw)
-        _live_daily_cache[code] = (now_ts, live)
+        if live:
+            _live_daily_cache[code] = (now_ts, live)
 
     newer = [r for r in live if last_d is None or ((d := row_date(r)) is not None and d > last_d)]
     if not newer:

@@ -251,7 +251,13 @@ class JonggaExitDayTests(unittest.TestCase):
         )
         self.assertTrue(should_defer_jongga_stop_for_open_avg_down(**base))
         self.assertFalse(should_defer_jongga_stop_for_open_avg_down(**{**base, "leg2_filled": True}))
-        self.assertFalse(should_defer_jongga_stop_for_open_avg_down(**{**base, "in_open_window": False}))
+        # 손절 발동 시점이면 시초 창 밖에서도 1회 물타기 기회를 위해 보류
+        self.assertTrue(should_defer_jongga_stop_for_open_avg_down(**{**base, "in_open_window": False}))
+        self.assertFalse(
+            should_defer_jongga_stop_for_open_avg_down(
+                **{**base, "in_open_window": False, "price_at_or_below_stop": False}
+            )
+        )
         self.assertTrue(
             should_defer_jongga_stop_for_open_avg_down(
                 **{**base, "in_open_window": False, "pending_open_avg_buy": True, "open_avg_already_done": True}

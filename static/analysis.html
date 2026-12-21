@@ -58,7 +58,7 @@
   </div>
 
   <div class="analysis-view" id="analysis-view-chart">
-    <iframe class="analysis-embed-frame" title="차트" data-src="/static/chart_orderbook.html?embed=1&v=32"></iframe>
+    <iframe class="analysis-embed-frame" title="차트" data-src="/static/chart_orderbook.html?embed=1&v=35"></iframe>
   </div>
   <div class="analysis-view" id="analysis-view-theme" hidden>
     <iframe class="analysis-embed-frame" title="테마" data-src="/static/theme_map.html?embed=1"></iframe>
@@ -210,7 +210,7 @@
 
   <div class="toast" id="toast"></div>
   <script src="/static/investor-history.js?v=8"></script>
-  <script src="/static/analysis.js?v=51"></script>
+  <script src="/static/analysis.js?v=52"></script>
   <script src="/static/telegram-price-alert.js?v=2"></script>
   <script>
     (function () {
@@ -315,6 +315,9 @@
         document.querySelectorAll('.analysis-view').forEach((v) => {
           v.hidden = v.id !== 'analysis-view-' + name;
         });
+        if (name === 'fundamental' && typeof window.startFundamentalView === 'function') {
+          window.startFundamentalView();
+        }
         const frame = document.querySelector('#analysis-view-' + name + ' iframe');
         if (frame) {
           const next = embedSrc(frame.dataset.src);
@@ -352,6 +355,29 @@
       if (initial === 'fundamental') showView('fundamental');
       else if (EMBED_VIEWS.has(initial)) showView(initial);
       else showView('chart');
+      function prefetchFundamentalAfterEmbed() {
+        if (currentView === 'fundamental') return;
+        const frame = document.querySelector(`#analysis-view-${currentView} iframe`);
+        let started = false;
+        const start = () => {
+          if (started) return;
+          started = true;
+          const run = () => {
+            if (typeof window.startFundamentalView === 'function') window.startFundamentalView();
+          };
+          if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 3000 });
+          else setTimeout(run, 500);
+        };
+        // 차트가 응답하지 않아도 결국은 미리 받아 둔다
+        setTimeout(start, 20000);
+        if (!frame) { start(); return; }
+        frame.addEventListener('load', () => {
+          let ready = null;
+          try { ready = frame.contentWindow && frame.contentWindow.chartReady; } catch (_) { /* cross-origin */ }
+          Promise.resolve(ready).finally(start);
+        }, { once: true });
+      }
+      prefetchFundamentalAfterEmbed();
       document.getElementById('refreshAll').addEventListener('click', () => {
         refreshActiveView();
         refreshHeaderStatus();

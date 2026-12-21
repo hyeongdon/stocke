@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -267,17 +268,15 @@ async def build_theme_trade_flow(
         for it in items
         if it.get("stock_code")
     ]
-    theme_map: Dict[str, Dict[str, Any]] = {}
-    if get_db is not None:
-        for db in get_db():
-            theme_map = get_trade_flow_theme_map(db, codes) or {}
-            break
-    else:
-        from core.models import get_db as default_get_db
+    if get_db is None:
+        from core.models import get_db
 
-        for db in default_get_db():
-            theme_map = get_trade_flow_theme_map(db, codes) or {}
-            break
+    def _load_theme_map() -> Dict[str, Dict[str, Any]]:
+        for db in get_db():
+            return get_trade_flow_theme_map(db, codes) or {}
+        return {}
+
+    theme_map = await asyncio.to_thread(_load_theme_map)
 
     ranked = rank_themes_by_trade_amount(
         items,
@@ -308,6 +307,35 @@ async def build_theme_trade_flow(
     }
 
 
+_build_lock = asyncio.Lock()
+
+
+def _serve_cached(cached: Dict[str, Any], *, top_n: int, sort_by: str) -> Dict[str, Any]:
+    out = dict(cached)
+    out["cached"] = True
+    items = [dict(r) for r in (out.get("items") or [])]
+    # 구캐시 방어: 미분류·ETF 테마가 남아 있으면 숨김
+    items = [r for r in items if str(r.get("theme") or "") != UNMAPPED_THEME]
+    sort_mode = "change_rate" if str(sort_by).strip().lower() == "change_rate" else "trade_amount"
+    if sort_mode == "change_rate":
+        items.sort(
+            key=lambda x: (
+                _f(x.get("avg_change_rate"), 0.0),
+                _f(x.get("trade_amount"), 0.0),
+            ),
+            reverse=True,
+        )
+    else:
+        items.sort(key=lambda x: _f(x.get("trade_amount"), 0.0), reverse=True)
+    items = items[: max(1, int(top_n))]
+    for i, row in enumerate(items, start=1):
+        row["rank"] = i
+    out["items"] = items
+    out["theme_count"] = len(items)
+    out["sort_by"] = sort_mode
+    return out
+
+
 async def get_theme_trade_flow(
     kiwoom_api: Any,
     *,
@@ -319,74 +347,46 @@ async def get_theme_trade_flow(
     get_db=None,
 ) -> Dict[str, Any]:
     """캐시 우선 조회. 정렬 변경은 캐시를 재정렬하고, rebuild 또는 stale 시 재집계."""
-    cached = load_theme_trade_flow_cache()
-    if (
-        not rebuild
-        and cache_is_fresh(cached, cache_sec=cache_sec)
-        and int(cached.get("top_n") or 0) >= int(top_n)
-        and int(cached.get("stock_limit") or 0) >= int(stock_limit)
-    ):
-        out = dict(cached)
-        out["cached"] = True
-        items = list(out.get("items") or [])
-        # 구캐시 방어: 미분류·ETF 테마가 남아 있으면 숨김
-        items = [r for r in items if str(r.get("theme") or "") != UNMAPPED_THEME]
-        sort_mode = "change_rate" if str(sort_by).strip().lower() == "change_rate" else "trade_amount"
-        if sort_mode == "change_rate":
-            items.sort(
-                key=lambda x: (
-                    _f(x.get("avg_change_rate"), 0.0),
-                    _f(x.get("trade_amount"), 0.0),
-                ),
-                reverse=True,
-            )
-        else:
-            items.sort(key=lambda x: _f(x.get("trade_amount"), 0.0), reverse=True)
-        items = items[: max(1, int(top_n))]
-        for i, row in enumerate(items, start=1):
-            row["rank"] = i
-        out["items"] = items
-        out["theme_count"] = len(items)
-        out["sort_by"] = sort_mode
-        return out
 
-    payload = await build_theme_trade_flow(
-        kiwoom_api,
-        stock_limit=stock_limit,
-        top_n=top_n,
-        sort_by=sort_by,
-        get_db=get_db,
-    )
-    payload["cached"] = False
-    if payload.get("success"):
-        save_theme_trade_flow_cache(payload)
-        return payload
+    def _usable(payload: Dict[str, Any]) -> bool:
+        return (
+            cache_is_fresh(payload, cache_sec=cache_sec)
+            and int(payload.get("top_n") or 0) >= int(top_n)
+            and int(payload.get("stock_limit") or 0) >= int(stock_limit)
+        )
+
+    cached = load_theme_trade_flow_cache()
+    if not rebuild and _usable(cached):
+        return _serve_cached(cached, top_n=top_n, sort_by=sort_by)
+
+    requested_at = time.time()
+    async with _build_lock:
+        # 대기 중 다른 요청이 방금 빌드를 끝냈으면 키움 재조회 없이 그 결과 사용
+        cached = load_theme_trade_flow_cache()
+        try:
+            built_after_request = float(cached.get("built_at_epoch") or 0) >= requested_at
+        except (TypeError, ValueError):
+            built_after_request = False
+        if _usable(cached) and (not rebuild or built_after_request):
+            return _serve_cached(cached, top_n=top_n, sort_by=sort_by)
+
+        payload = await build_theme_trade_flow(
+            kiwoom_api,
+            stock_limit=stock_limit,
+            top_n=top_n,
+            sort_by=sort_by,
+            get_db=get_db,
+        )
+        payload["cached"] = False
+        if payload.get("success"):
+            save_theme_trade_flow_cache(payload)
+            return payload
 
     # 빌드 실패(장 마감·API 오류): 마지막 성공 캐시가 있으면 stale 플래그로 제공
     # (스키마/날짜 무관하게 items가 있으면 사용)
     if cached and (cached.get("items") or []):
-        items = list(cached.get("items") or [])
-        items = [r for r in items if str(r.get("theme") or "") != UNMAPPED_THEME]
-        sort_mode = "change_rate" if str(sort_by).strip().lower() == "change_rate" else "trade_amount"
-        if sort_mode == "change_rate":
-            items.sort(
-                key=lambda x: (
-                    _f(x.get("avg_change_rate"), 0.0),
-                    _f(x.get("trade_amount"), 0.0),
-                ),
-                reverse=True,
-            )
-        else:
-            items.sort(key=lambda x: _f(x.get("trade_amount"), 0.0), reverse=True)
-        items = items[: max(1, int(top_n))]
-        for i, row in enumerate(items, start=1):
-            row["rank"] = i
-        out = dict(cached)
-        out["cached"] = True
+        out = _serve_cached(cached, top_n=top_n, sort_by=sort_by)
         out["stale"] = True  # 장 마감·API 실패로 인한 구 캐시 제공
-        out["items"] = items
-        out["theme_count"] = len(items)
-        out["sort_by"] = sort_mode
         out["stale_reason"] = payload.get("error") or "거래대금 조회 실패 (장 마감 또는 API 오류)"
         logger.info(
             "theme_trade_flow: 빌드 실패(%s) → stale 캐시 제공 (built_at=%s)",

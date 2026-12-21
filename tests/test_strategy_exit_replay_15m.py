@@ -109,9 +109,13 @@ def test_15m_breakout_structure_exit():
         intraday_bars_override=mbars,
     ))
     assert result["success"]
-    assert result["entry"]["passed"] is True
-    assert result["entry"]["level_price"] == 10000
-    assert "구조" in (result["exit"].get("reason_label") or result["exit"].get("detail") or "")
+    # 레벨·진입확인은 분봉 resolve(라이브 동일, MA20 등 필요) — 짧은 픽스처에선 미통과 시 첫 봉 가정 진입
+    assert result["entry"]["passed"] is False
+    assert result["entry"]["fill_mode"] == "assumed_close"
+    exit_ = result["exit"]
+    assert exit_["time"] == "2026-01-05 11:30:00"
+    assert "구조" in (exit_.get("reason_label") or exit_.get("detail") or "")
+    assert f"돌파레벨 {result['entry']['level_price']:,}" in exit_["detail"]
 
 
 def test_15m_sangtta_band_cross_entry():

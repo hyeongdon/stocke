@@ -30,6 +30,7 @@ def _settings(**kwargs) -> SimpleNamespace:
         signal_min_threshold=3.5,
         buy_below_price=None,
         use_entry_gate=False,
+        use_fractal=True,
         fractal_trade_start_time="09:30",
         fractal_trade_end_time="14:50",
         fractal_risk_pct=0.5,
@@ -77,6 +78,7 @@ async def test_fractal_skips_legacy_min_change_rate(monkeypatch):
     # 장중(프랙탈 윈도우)
     fixed_now = datetime(2026, 8, 21, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
     monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("utils.strategy_slots.as_kst", lambda dt=None: dt or fixed_now)
 
     # get_db 슬롯 검사 스킵용 빈 세션
     fake_db = MagicMock()
@@ -113,6 +115,7 @@ async def test_legacy_still_blocks_low_change_rate(monkeypatch):
 
     fixed_now = datetime(2026, 8, 21, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
     monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("utils.strategy_slots.as_kst", lambda dt=None: dt or fixed_now)
 
     fake_db = MagicMock()
     fake_db.query.return_value.filter.return_value.count.return_value = 0

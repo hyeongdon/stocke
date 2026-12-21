@@ -78,8 +78,10 @@ def test_sangtta_blocked_when_strategy_off():
     assert reason and "상따 전략 OFF" in reason
 
 
-def test_linked_session_excludes_disabled_legacy_sangtta():
+def test_linked_session_excludes_disabled_legacy_sangtta(monkeypatch):
     from utils.market_hours import any_strategy_buy_window_open, _strategy_windows
+
+    monkeypatch.setattr("utils.market_hours.rsi_ladder_enabled", lambda: False)
 
     settings = SimpleNamespace(
         use_legacy=False,

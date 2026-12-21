@@ -115,8 +115,13 @@ def test_breakout_structure_hard_exit():
     )))
     assert result["success"]
     assert result["strategy"]["key"] == "breakout"
-    assert result["entry"]["passed"] is True
     assert result["entry"]["level_price"] == 10000
+    checks = {c["key"]: c["passed"] for c in result["buy_condition_checks"]}
+    assert checks["breakout_level"] is True
+    assert checks["breakout_volume"] is True
+    assert checks["breakout_overheat"] is True
+    # 진입 확인(HARD/SOFT/HOLD)은 장중 분봉이 필요해 일봉 MVP에선 미충족 — 청산 시뮬은 진행
+    assert result["entry"]["passed"] is False
     assert "구조" in (result["exit"].get("reason_label") or "") or "구조" in (result["exit"].get("detail") or "")
     assert result["exit"]["date"] == "2026-01-06"
 

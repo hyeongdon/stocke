@@ -294,17 +294,23 @@ async def theme_map_coverage(
 ):
     """코스피/코스닥 전체 종목 대비 테마·키워드 매핑 커버리지."""
     try:
-        for db in get_db():
-            session: Session = db
-            return get_theme_universe_coverage(
-                session,
-                market=market,
-                gap=gap,
-                q=q,
-                limit=min(max(limit, 1), 500),
-                offset=max(offset, 0),
-            )
-        raise HTTPException(status_code=500, detail="DB 연결 실패")
+        def _fetch():
+            for db in get_db():
+                session: Session = db
+                return get_theme_universe_coverage(
+                    session,
+                    market=market,
+                    gap=gap,
+                    q=q,
+                    limit=min(max(limit, 1), 500),
+                    offset=max(offset, 0),
+                )
+            return None
+
+        result = await asyncio.to_thread(_fetch)
+        if result is None:
+            raise HTTPException(status_code=500, detail="DB 연결 실패")
+        return result
     except HTTPException:
         raise
     except Exception as e:

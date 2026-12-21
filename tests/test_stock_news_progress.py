@@ -73,7 +73,7 @@ class ContinueStopLogicTests(unittest.TestCase):
             "pending_count": 3941,
             "needs_new_day_run": True,
         }
-        self.assertFalse(cont._should_stop(progress, "2026-07-21"))
+        self.assertFalse(cont._should_stop(progress, "2026-07-21", 0))
 
     def test_should_stop_when_today_complete(self):
         from scripts import continue_stock_news_batch as cont
@@ -87,7 +87,21 @@ class ContinueStopLogicTests(unittest.TestCase):
             "universe_total": 3941,
             "needs_new_day_run": False,
         }
-        self.assertTrue(cont._should_stop(progress, "2026-07-21"))
+        self.assertTrue(cont._should_stop(progress, "2026-07-21", 0))
+
+    def test_should_stop_when_daily_cap_reached(self):
+        from scripts import continue_stock_news_batch as cont
+
+        progress = {
+            "biz_date": "2026-07-21",
+            "progress_file_biz_date": "2026-07-21",
+            "status": "pending",
+            "pending_count": 3821,
+            "done_count": 120,
+            "needs_new_day_run": False,
+        }
+        self.assertTrue(cont._should_stop(progress, "2026-07-21", 120))
+        self.assertFalse(cont._should_stop(progress, "2026-07-21", 200))
 
 
 if __name__ == "__main__":

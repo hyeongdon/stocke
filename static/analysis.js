@@ -2551,6 +2551,7 @@ function handoffChartStockToAnalysis() {
   const code = chartSelectedCode();
   if (!code) return;
   window.__chartHandoffCode = code;
+  if (!fundamentalStart) return;
   selectStock(code, { scrollDetail: true, onlyIfDifferent: true });
 }
 
@@ -2712,13 +2713,36 @@ function onPhoneLayoutChange() {
   if (state.lastItems) renderTable(state.lastItems);
 }
 
-document.addEventListener('DOMContentLoaded', async () => {
+// 기본 화면은 차트 탭이라, 기본적분석 데이터는 탭을 처음 열 때만 불러온다
+let fundamentalWired = false;
+let fundamentalRequested = false;
+let fundamentalStart = null;
+
+function startFundamentalView() {
+  fundamentalRequested = true;
+  if (!fundamentalWired || fundamentalStart) return fundamentalStart;
+  fundamentalStart = (async () => {
+    await loadServerPreferences();
+    applyFilterPanel();
+    const handoff = normalizeStockCode(window.__chartHandoffCode);
+    if (handoff) {
+      state.selectedCode = handoff;
+      const search = $('codeSearch');
+      if (search) search.value = handoff;
+    }
+    const pendingCode = state.selectedCode;
+    if (pendingCode) selectStock(pendingCode, { scrollDetail: true });
+    loadList({ autoSelect: !pendingCode });
+  })();
+  return fundamentalStart;
+}
+window.startFundamentalView = startFundamentalView;
+
+document.addEventListener('DOMContentLoaded', () => {
   state.favorites = loadFavorites();
   state.favoriteFolderIds = loadFavoriteFolderIds();
   state.folders = loadLocalFolders();
   state.memos = loadMemos();
-  await loadServerPreferences();
-  if (state.lastItems) renderTable(state.lastItems);
   initFromUrl();
   if (phoneLayout() && hasActiveFilters()) filterUserOpen = true;
   applyFilterPanel();
@@ -2828,9 +2852,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     e.preventDefault();
     submitSearch();
   });
-  const pendingCode = state.selectedCode;
-  if (pendingCode) selectStock(pendingCode, { scrollDetail: true });
-  loadList({ autoSelect: !pendingCode });
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('.analysis-chart-tool');
     if (!btn) return;
@@ -2885,6 +2906,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   if (PHONE_MQ.addEventListener) PHONE_MQ.addEventListener('change', onPhoneLayoutChange);
   else if (PHONE_MQ.addListener) PHONE_MQ.addListener(onPhoneLayoutChange);
+  fundamentalWired = true;
+  if (fundamentalRequested) startFundamentalView();
 });
 
 document.querySelectorAll('.analysis-view-tab').forEach((tab) => {

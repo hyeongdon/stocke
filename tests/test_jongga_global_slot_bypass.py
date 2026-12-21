@@ -77,6 +77,7 @@ async def test_jongga_bypasses_global_max_concurrent_positions(monkeypatch):
 
     fixed_now = datetime(2026, 9, 1, 14, 35, tzinfo=ZoneInfo("Asia/Seoul"))
     monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("utils.strategy_slots.as_kst", lambda dt=None: dt or fixed_now)
 
     fake_db = MagicMock()
     monkeypatch.setattr(
@@ -107,6 +108,7 @@ async def test_legacy_still_blocked_by_global_max_concurrent_positions(monkeypat
 
     fixed_now = datetime(2026, 9, 1, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
     monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("utils.strategy_slots.as_kst", lambda dt=None: dt or fixed_now)
 
     fake_db = MagicMock()
     monkeypatch.setattr(

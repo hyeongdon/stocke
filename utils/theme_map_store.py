@@ -889,20 +889,26 @@ def build_theme_source_cross_report(
         }
 
     def _stock_theme_names(source: str) -> Dict[str, set]:
-        rows = (
-            session.query(ThemeTagEdge.stock_code, ThemeTag.name_ko)
-            .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
-            .filter(
-                ThemeTagEdge.source == source,
-                ThemeTagEdge.biz_date == biz,
-                ThemeTag.tag_type == "theme",
-            )
+        # JOIN 시 SQLite가 theme_tags부터 돌며 태그별 전 기간 엣지를 훑으므로 엣지를 먼저 조회
+        edge_rows = (
+            session.query(ThemeTagEdge.stock_code, ThemeTagEdge.tag_id)
+            .filter(ThemeTagEdge.source == source, ThemeTagEdge.biz_date == biz)
             .all()
         )
+        tag_ids = {tid for _, tid in edge_rows}
+        names: Dict[int, str] = {}
+        tag_id_list = list(tag_ids)
+        for i in range(0, len(tag_id_list), 500):
+            for tid, name in (
+                session.query(ThemeTag.id, ThemeTag.name_ko)
+                .filter(ThemeTag.id.in_(tag_id_list[i:i + 500]), ThemeTag.tag_type == "theme")
+                .all()
+            ):
+                names[tid] = name
         out: Dict[str, set] = defaultdict(set)
-        for code, name in rows:
+        for code, tid in edge_rows:
             c = _norm_code(code)
-            n = (name or "").strip()
+            n = (names.get(tid) or "").strip()
             if c and n:
                 out[c].add(n)
         return out
@@ -1712,22 +1718,28 @@ def _query_keywords_from_edges(
     keyword_limit: int,
 ) -> Dict[str, Dict]:
     rows = (
-        sess.query(ThemeTagEdge, ThemeTag)
+        sess.query(
+            ThemeTagEdge.stock_code,
+            ThemeTag.name_ko,
+            ThemeTagEdge.weight,
+            ThemeTagEdge.source,
+            ThemeTagEdge.observed_at,
+        )
         .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
         .filter(ThemeTagEdge.stock_code.in_(query_codes))
         .filter(ThemeTag.tag_type.in_(list(_KEYWORD_TYPES)))
-        .order_by(ThemeTagEdge.observed_at.desc())
+        .order_by(ThemeTagEdge.observed_at.desc(), ThemeTagEdge.id.asc())
         .all()
     )
     keyword_rows: Dict[str, List[tuple]] = defaultdict(list)
     freshness_keyword: Dict[str, datetime] = {}
-    for edge, tag in rows:
-        code = _norm_code(edge.stock_code)
-        item = (tag.name_ko, edge.weight, edge.source, edge.observed_at)
-        if edge.observed_at and (
-            code not in freshness_keyword or edge.observed_at > freshness_keyword[code]
+    for stock_code, name_ko, weight, source, observed_at in rows:
+        code = _norm_code(stock_code)
+        item = (name_ko, weight, source, observed_at)
+        if observed_at and (
+            code not in freshness_keyword or observed_at > freshness_keyword[code]
         ):
-            freshness_keyword[code] = edge.observed_at
+            freshness_keyword[code] = observed_at
         keyword_rows[code].append(item)
 
     out: Dict[str, Dict] = {}
@@ -1756,26 +1768,33 @@ def _query_themes_from_edges(
     observed_at 초 단위 차이로 한쪽 소스가 탈락하지 않도록 biz_date를 우선한다.
     """
     rows = (
-        sess.query(ThemeTagEdge, ThemeTag)
+        sess.query(
+            ThemeTagEdge.stock_code,
+            ThemeTag.name_ko,
+            ThemeTagEdge.weight,
+            ThemeTagEdge.source,
+            ThemeTagEdge.observed_at,
+            ThemeTagEdge.biz_date,
+        )
         .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
         .filter(ThemeTagEdge.stock_code.in_(query_codes))
         .filter(ThemeTag.tag_type.in_(list(_THEME_TYPES)))
-        .order_by(ThemeTagEdge.observed_at.desc())
+        .order_by(ThemeTagEdge.observed_at.desc(), ThemeTagEdge.id.asc())
         .all()
     )
     theme_rows: Dict[str, List[tuple]] = defaultdict(list)
     freshness_biz: Dict[str, date] = {}
     freshness_obs: Dict[str, datetime] = {}
-    for edge, tag in rows:
-        code = _norm_code(edge.stock_code)
-        biz = edge.biz_date or (edge.observed_at.date() if edge.observed_at else None)
-        item = (tag.name_ko, edge.weight, edge.source, edge.observed_at, biz)
+    for stock_code, name_ko, weight, source, observed_at, biz_date in rows:
+        code = _norm_code(stock_code)
+        biz = biz_date or (observed_at.date() if observed_at else None)
+        item = (name_ko, weight, source, observed_at, biz)
         if biz and (code not in freshness_biz or biz > freshness_biz[code]):
             freshness_biz[code] = biz
-        if edge.observed_at and (
-            code not in freshness_obs or edge.observed_at > freshness_obs[code]
+        if observed_at and (
+            code not in freshness_obs or observed_at > freshness_obs[code]
         ):
-            freshness_obs[code] = edge.observed_at
+            freshness_obs[code] = observed_at
         theme_rows[code].append(item)
 
     out: Dict[str, Dict] = {}
