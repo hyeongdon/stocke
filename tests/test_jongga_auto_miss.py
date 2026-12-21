@@ -73,7 +73,7 @@ class JonggaAutoMissRecorderTests(unittest.TestCase):
                 "managers.auto_trade_scanner.signal_manager.record_failed_signal",
                 AsyncMock(return_value=(True, "실패 이력 저장")),
             ) as rec:
-                with patch("managers.auto_trade_scanner.log_activity") as log_act:
+                with patch("managers.scanner_jongga.log_activity") as log_act:
                     await scanner._record_jongga_auto_miss(
                         st,
                         reason="종가배팅 슬롯 포화 (1/1)",

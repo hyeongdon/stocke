@@ -76,15 +76,15 @@ async def test_jongga_bypasses_global_max_concurrent_positions(monkeypatch):
     ex._get_current_price = AsyncMock(return_value=135000)
 
     fixed_now = datetime(2026, 9, 1, 14, 35, tzinfo=ZoneInfo("Asia/Seoul"))
-    monkeypatch.setattr("managers.buy_order_executor.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
 
     fake_db = MagicMock()
     monkeypatch.setattr(
-        "managers.buy_order_executor.get_db",
+        "managers.buy_validation.get_db",
         lambda: iter([fake_db]),
     )
     monkeypatch.setattr(
-        "managers.buy_order_executor.is_max_concurrent_positions_reached",
+        "managers.buy_validation.is_max_concurrent_positions_reached",
         lambda *a, **k: True,
     )
     monkeypatch.setattr(
@@ -106,15 +106,15 @@ async def test_legacy_still_blocked_by_global_max_concurrent_positions(monkeypat
     ex._get_account_info = AsyncMock(return_value=_account())
 
     fixed_now = datetime(2026, 9, 1, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
-    monkeypatch.setattr("managers.buy_order_executor.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
 
     fake_db = MagicMock()
     monkeypatch.setattr(
-        "managers.buy_order_executor.get_db",
+        "managers.buy_validation.get_db",
         lambda: iter([fake_db]),
     )
     monkeypatch.setattr(
-        "managers.buy_order_executor.is_max_concurrent_positions_reached",
+        "managers.buy_validation.is_max_concurrent_positions_reached",
         lambda *a, **k: True,
     )
     monkeypatch.setattr(

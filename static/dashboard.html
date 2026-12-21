@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="Stocke">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="theme-color" content="#131720">
-  <link rel="stylesheet" href="/static/dashboard.css?v=161">
+  <link rel="stylesheet" href="/static/dashboard.css?v=162">
   <script src="/static/theme-sync.js?v=3"></script>
   <script src="/static/recent-pages.js?v=4"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -137,6 +137,7 @@
               <button class="btn sm" id="activityRefresh">새로고침</button>
             </div>
             <div class="card-body" style="padding-top:0;">
+              <div id="opsHealthStrip" class="ops-health-strip"></div>
               <div id="activityBanner" class="activity-banner"><div class="skeleton">상태 확인 중...</div></div>
               <div class="activity-filters" id="activityFilters" aria-label="활동 로그 전략 필터">
                 <span class="hint">전략</span>
@@ -478,7 +479,8 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script src="/static/dashboard.js?v=215"></script>
+  <script src="/static/dashboard.js?v=216"></script>
+  <script src="/static/dashboard-ops.js?v=1"></script>
   <script src="/static/telegram-price-alert.js?v=3"></script>
 </body>
 </html>

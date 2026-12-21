@@ -73,7 +73,7 @@ async def test_eval_legacy_rsi_max_blocks():
         legacy_rsi_min=None,
         legacy_rsi_max=75.0,
     )
-    with patch("utils.auto_trade_engine.kst_date_str", return_value="2026-07-28"):
+    with patch("utils.entry_gate.kst_date_str", return_value="2026-07-28"):
         ok, reason = await _eval_legacy_momentum(
             Api(), settings, "005930", int(closes[-1]),
         )
@@ -111,7 +111,7 @@ async def test_eval_legacy_rsi_band_pass():
         legacy_rsi_min=30.0,
         legacy_rsi_max=75.0,
     )
-    with patch("utils.auto_trade_engine.kst_date_str", return_value="2026-07-28"):
+    with patch("utils.entry_gate.kst_date_str", return_value="2026-07-28"):
         ok, reason = await _eval_legacy_momentum(
             Api(), settings, "005930", int(closes[-1]),
         )
@@ -161,7 +161,7 @@ async def test_eval_legacy_can_skip_volume_ratio_for_fractal():
         legacy_rsi_min=None,
         legacy_rsi_max=None,
     )
-    with patch("utils.auto_trade_engine.kst_date_str", return_value="2026-07-28"):
+    with patch("utils.entry_gate.kst_date_str", return_value="2026-07-28"):
         blocked, reason = await _eval_legacy_momentum(
             Api(), settings, "005930", 105,
         )

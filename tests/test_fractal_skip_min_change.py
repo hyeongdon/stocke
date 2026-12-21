@@ -76,14 +76,14 @@ async def test_fractal_skips_legacy_min_change_rate(monkeypatch):
 
     # 장중(프랙탈 윈도우)
     fixed_now = datetime(2026, 8, 21, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
-    monkeypatch.setattr("managers.buy_order_executor.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
 
     # get_db 슬롯 검사 스킵용 빈 세션
     fake_db = MagicMock()
     fake_db.query.return_value.filter.return_value.count.return_value = 0
     fake_db.query.return_value.filter.return_value.first.return_value = None
     monkeypatch.setattr(
-        "managers.buy_order_executor.get_db",
+        "managers.buy_validation.get_db",
         lambda: iter([fake_db]),
     )
 
@@ -112,13 +112,13 @@ async def test_legacy_still_blocks_low_change_rate(monkeypatch):
     )
 
     fixed_now = datetime(2026, 8, 21, 11, 0, tzinfo=ZoneInfo("Asia/Seoul"))
-    monkeypatch.setattr("managers.buy_order_executor.as_kst", lambda: fixed_now)
+    monkeypatch.setattr("managers.buy_validation.as_kst", lambda: fixed_now)
 
     fake_db = MagicMock()
     fake_db.query.return_value.filter.return_value.count.return_value = 0
     fake_db.query.return_value.filter.return_value.first.return_value = None
     monkeypatch.setattr(
-        "managers.buy_order_executor.get_db",
+        "managers.buy_validation.get_db",
         lambda: iter([fake_db]),
     )
 

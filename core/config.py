@@ -196,6 +196,19 @@ class Config:
     # 실시간 편입 알림 — 동일 조건·종목 재알림 최소 간격(초)
     TELEGRAM_CONDITION_REALTIME_DEDUP_SEC = _env_int("TELEGRAM_CONDITION_REALTIME_DEDUP_SEC", 300)
 
+    # ===== 운영(Ops) 워치독 =====
+    # 서버 내 워치독 — 엔진 멈춤·토큰·잔고 불일치 등을 감지해 텔레그램/트레이로 알림
+    OPS_WATCHDOG_ENABLED = _env_bool("OPS_WATCHDOG_ENABLED", True)
+    OPS_WATCHDOG_INTERVAL_SEC = _env_int("OPS_WATCHDOG_INTERVAL_SEC", 90)
+    # 기대 주기 × 배수 + 여유(초)를 넘기면 stale
+    OPS_STALE_FACTOR = _env_float("OPS_STALE_FACTOR", 2.0)
+    OPS_STALE_GRACE_SEC = _env_int("OPS_STALE_GRACE_SEC", 60)
+    OPS_ALERT_TELEGRAM = _env_bool("OPS_ALERT_TELEGRAM", True)
+    OPS_ALERT_TRAY = _env_bool("OPS_ALERT_TRAY", True)
+    # PENDING 신호가 이 분(min) 넘게 이 건수 이상 쌓이면 경고
+    OPS_PENDING_STALE_MIN = _env_int("OPS_PENDING_STALE_MIN", 15)
+    OPS_PENDING_BACKLOG_COUNT = _env_int("OPS_PENDING_BACKLOG_COUNT", 3)
+
     # ===== MA1592 (15/92 홀드) =====
     # HTS 조건식 기본명 — 임진왜란(1592) · 이순신 「죽고자 하면 산다」 집중 매매
     MA1592_DEFAULT_CONDITION_NAME = _env("MA1592_DEFAULT_CONDITION_NAME", "1592매매")

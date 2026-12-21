@@ -72,7 +72,7 @@ class ScanSummaryByStrategyTests(unittest.TestCase):
         self.assertNotIn("[상따]", joined)
         self.assertNotIn("[역매공파]", joined)
 
-    @patch("managers.auto_trade_scanner.log_activity")
+    @patch("managers.scanner_helpers.log_activity")
     def test_ma1592_scan_heartbeat(self, log_activity):
         settings = SimpleNamespace(use_ma1592=True)
         _log_ma1592_scan_heartbeat(
@@ -88,7 +88,7 @@ class ScanSummaryByStrategyTests(unittest.TestCase):
         self.assertIn("대기 22", args[1])
         self.assertEqual(kwargs.get("strategy"), "ma1592")
 
-    @patch("managers.auto_trade_scanner.log_activity")
+    @patch("managers.scanner_helpers.log_activity")
     def test_ma1592_scan_heartbeat_skips_when_off(self, log_activity):
         settings = SimpleNamespace(use_ma1592=False)
         _log_ma1592_scan_heartbeat(settings, {"ma1592": 5}, {}, {})

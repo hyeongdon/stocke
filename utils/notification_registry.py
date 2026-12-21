@@ -20,6 +20,7 @@ DEFAULT_NOTIFICATIONS = (
     ("server.start", "서버 기동", "system", "schedule", "서버 기동 확인 시 (평일 08:30~08:50 감시)", "Windows 작업 스케줄러"),
     ("deployment.sync", "배포 동기화", "system", "event", "배포 동기화 완료/실패 시", "배포 스크립트"),
     ("system.cpu", "CPU 과부하", "system", "event", "CPU 임계치 초과 시", "시스템 감시"),
+    ("ops.alert", "운영 장애 알림", "system", "event", "엔진 멈춤·토큰 무효·잔고 불일치·신호 적체 감지 시", "서버 Ops 워치독"),
     ("stock_news.start", "종목 뉴스 배치 시작", "batch", "schedule", "작업 스케줄러 실행 시 (현재 비활성)", "Windows 작업 스케줄러"),
     ("stock_news.done", "종목 뉴스 배치 완료", "batch", "schedule", "뉴스 배치 완료 시 (현재 비활성)", "Windows 작업 스케줄러"),
     ("stock_news.error", "종목 뉴스 배치 오류", "batch", "schedule", "뉴스 배치 오류 시 (현재 비활성)", "Windows 작업 스케줄러"),

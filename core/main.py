@@ -327,6 +327,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"🪜 [STARTUP] 매수사다리 스케줄러 시작 실패: {e}")
 
+    try:
+        if Config.OPS_WATCHDOG_ENABLED:
+            from managers.ops_watchdog import ops_watchdog
+
+            await ops_watchdog.start_scheduler()
+    except Exception as e:
+        logger.error(f"🛠 [STARTUP] Ops 워치독 시작 실패: {e}")
+
     condition_alert_scheduler = None
     condition_alert_task = None
     try:
@@ -424,6 +432,13 @@ async def lifespan(app: FastAPI):
         await rsi_ladder_scheduler.stop_scheduler()
     except Exception as e:
         logger.error(f"🪜 [SHUTDOWN] 매수사다리 스케줄러 종료 실패: {e}")
+
+    try:
+        from managers.ops_watchdog import ops_watchdog
+
+        await ops_watchdog.stop_scheduler()
+    except Exception as e:
+        logger.error(f"🛠 [SHUTDOWN] Ops 워치독 종료 실패: {e}")
     
     await condition_monitor.stop_all_monitoring()
     # WebSocket 우아한 종료
@@ -565,6 +580,7 @@ from core.routers import (  # noqa: E402
     candidates,
     rwm,
     ladder,
+    ops,
 )
 
 for _router_module in (
@@ -593,5 +609,6 @@ for _router_module in (
     candidates,
     rwm,
     ladder,
+    ops,
 ):
     app.include_router(_router_module.router)

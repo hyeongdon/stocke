@@ -3256,7 +3256,9 @@ function runtimeBadge(on, label) {
 }
 async function loadActivity() {
   try {
+    const opsReady = typeof loadOpsHealth === 'function' ? loadOpsHealth() : null;
     const d = await fetchJSON('/trading/activity-log?limit=80');
+    if (opsReady) await opsReady.catch(() => null);
     const rt = d.runtime || {};
     const enabled = !!rt.auto_trade_enabled;
     const stopActive = rt.stop_loss_running !== false;
@@ -3316,7 +3318,7 @@ async function loadActivity() {
       banner.innerHTML = `
         <div class="ab-item"><span class="ab-dot ${allRunning ? 'pulse' : ''}"></span>
           <strong>${allRunning ? '자동매매 실행 중' : (enabled ? '일부 중지됨' : '자동매매 OFF · 동기화만')}</strong></div>
-        <div class="ab-item">${runtimeBadge(rt.scanner_running, '스캐너')}${runtimeBadge(rt.buy_executor_running, '매수')}${runtimeBadge(stopActive, '동기화')}</div>
+        <div class="ab-item">${(typeof opsEngineBadges === 'function' && opsEngineBadges()) || (runtimeBadge(rt.scanner_running, '스캐너') + runtimeBadge(rt.buy_executor_running, '매수') + runtimeBadge(stopActive, '동기화'))}</div>
         <div class="ab-item hint">${syncInfo}</div>
         <div class="ab-item hint">${scanInfo}</div>
         <div class="ab-item hint">${loadInfo}</div>
@@ -6187,7 +6189,12 @@ document.addEventListener('DOMContentLoaded', () => {
   if ($('logDays')) $('logDays').onchange = loadLog;
   bindLogVerifyNavigation();
   bindActivityFilters();
-  if ($('activityRefresh')) $('activityRefresh').onclick = loadActivity;
+  if ($('activityRefresh')) {
+    $('activityRefresh').onclick = () => {
+      if (typeof loadOpsHealth === 'function') loadOpsHealth(true);
+      loadActivity();
+    };
+  }
   $('autoPosRefresh').onclick = () => loadPositions(true);
   $('scrRefresh').onclick = loadScreener;
   if ($('sangRefresh')) $('sangRefresh').onclick = loadSangtta;
