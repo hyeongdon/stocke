@@ -1252,8 +1252,8 @@
       <section><strong>1단계 · 추가매수 위험 점검</strong>
       ${line((r.market || '시장 미확인') + ' 대비 5일 수익률', rs)}
       ${line('ATR(14) 하락 간격', '−' + r.gap_pct.toFixed(2) + '%')}
-      <details><summary>추세 위험 ${hits}개 · 2개부터 매수 보류</summary>
-      ${risks.map(([k, v]) => line(k, v == null ? '자료 부족' : v ? '해당' : '해당 없음')).join('')}</details></section>
+      ${line('추세 위험', hits + '개 · 2개부터 매수 보류')}
+      ${risks.map(([k, v]) => line(k, v == null ? '자료 부족' : v ? '해당' : '해당 없음')).join('')}</section>
       <section><strong>2단계 · 수급 ${fmt(r.score)}점${incomplete ? ' (미확정)' : ''}</strong>
       ${r.factors.map(f => line(f.label, f.hit == null ? '자료 부족' : (f.hit ? '+' + f.weight : '0') + '점')).join('')}
       <div class="hint">80점부터 전액 · 60점부터 절반 · 40~59점은 전일 고가 돌파 후 절반 · 미확정 시 추가매수 보류</div></section>`;

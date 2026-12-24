@@ -44,12 +44,22 @@ def test_gap_and_half_budget_are_independent_of_original_plan():
 
 def test_full_budget_and_incomplete_score():
     args = sample()
+    args["bars"][-10]["close"] = 9400
     args["bars"][-1].update(close=9490, volume=800)
     r = compare(**args)
     assert r["score"] == 85 and r["shadow"]["qty"] == 1000000 // 9600
     args["history"][0]["institution_net"] = None
     r = compare(**args)
     assert r["shadow"]["action"] == "hold" and "자료 부족" in r["shadow"]["reason"]
+
+
+def test_collapse_signals_are_listed_even_when_not_hit():
+    r = compare(**sample())
+    assert "60일선 하락 가속" in r["risks"]
+    assert set(r["risks"]) == {
+        "60일선 하락 가속", "5일 연속 120일선 하회", "60일 종가 신저가",
+        "거래량 3배·5% 이상 음봉", "외국인·기관 3일 연속 순매도",
+    }
 
 
 def test_weak_or_misaligned_market_blocks_only_shadow():

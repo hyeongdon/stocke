@@ -213,7 +213,7 @@
 .ld-shadow section { border-top: 1px solid var(--border); padding-top: 12px; }
 .ld-shadow strong { display: block; margin-bottom: 6px; font-size: 15px; }
 .ld-shadow .ld-effect-line { padding: 3px 0; }
-.ld-shadow .hint, .ld-shadow summary { margin-top: 6px; }
+.ld-shadow .hint { margin-top: 6px; }
 .ld-shadow-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; }
 .ld-shadow-pair > div { background: var(--bg-elevated); border: 1px solid var(--border);
   border-radius: 8px; padding: 12px; font-size: 13px; color: var(--text-secondary); }
