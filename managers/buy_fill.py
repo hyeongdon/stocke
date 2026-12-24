@@ -16,7 +16,7 @@ from utils.auto_trade_engine import (
     parse_signal_meta,
 )
 from utils.auto_trade_activity_log import log_activity
-from utils.datetime_kst import KST, as_kst
+from utils.datetime_kst import KST, as_kst, now_kst
 from notifications.trade_alert import notify_buy_async, notify_buy_slot_blocked_async
 
 logger = logging.getLogger(__name__)
@@ -341,17 +341,55 @@ class BuyFillMixin:
             logger.error(f"💰 [BUY_EXECUTOR] 매수 수량 계산 오류: {e}")
             return 0, 0
     
+    async def _ladder_fok_fill(self, code: str, order_id: str, quantity: int, limit: int) -> Optional[int]:
+        """접수 응답은 체결이 아니다. 재주문 없이 동일 주문번호의 전량 체결만 인정한다."""
+        from utils.rsi_ladder import execution_avg_price
+
+        if not order_id or quantity <= 0:
+            return None
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(1)
+            # ka10076의 ord_no는 검색 시작점이라 반환 목록에서 주문번호를 대조한다.
+            result = await self.kiwoom_api.get_executions(sell_tp="2", stk_cd=code)
+            if not result.get("success"):
+                continue
+            rows = [row for row in result.get("items") or []
+                    if str(row.get("stk_cd") or "").strip().removeprefix("A") == code
+                    and "매도" not in str(row.get("io_tp_nm") or "")]
+            avg = execution_avg_price(rows, order_id, expected_qty=quantity)
+            if avg and avg <= limit:
+                return avg
+        return None
+
     async def _execute_buy_order_with_retry(self, signal: PendingBuySignal, current_price: int, quantity: int):
         """재시도 포함 매수 주문 실행"""
-        for attempt in range(self.max_retry_attempts):
+        meta = parse_signal_meta(signal)
+        ladder = meta.get("strategy") == "rsi_ladder"
+        fok = ladder and ("ladder_fok_limit" in meta or "ladder_confirm_date" in meta)
+        attempts = 1 if fok else self.max_retry_attempts
+        for attempt in range(attempts):
             try:
                 logger.info(f"💰 [BUY_EXECUTOR] 매수 주문 시도 {attempt + 1}/{self.max_retry_attempts} - {signal.stock_name}")
                 
                 # 키움 API로 매수 주문. NXT 연장은 시장가 미지원 → SOR+지정가
                 order_price, order_type, stex = buy_order_route(
                     self.auto_trade_settings, current_price,
-                    force_market=parse_signal_meta(signal).get("strategy") == "rsi_ladder",
+                    force_market=ladder,
                 )
+                if fok:
+                    now = now_kst()
+                    limit = int(meta.get("ladder_fok_limit") or 0)
+                    created = datetime.fromisoformat(meta["ladder_confirm_utc"])
+                    age = (now.astimezone(timezone.utc).replace(tzinfo=None) - created).total_seconds()
+                    if (not meta.get("is_add_buy") or stex != "KRX" or not 0 < current_price <= limit
+                            or not 0 < quantity <= int(meta.get("suggested_qty") or 0)
+                            or not 0 <= age <= 120
+                            or now.date().isoformat() != meta.get("ladder_confirm_date")
+                            or not (9, 0) <= (now.hour, now.minute) < (15, 20)):
+                        await self._update_signal_status(signal.id, "FAILED", "확인 매수 지정가 초과 또는 유효 시간 종료")
+                        return
+                    order_price, order_type = limit, "20"  # kt10000 보통(FOK)
                 if stex != "KRX" and order_price <= 0:
                     await self._update_signal_status(
                         signal.id, "FAILED", "NXT/연장 매수 단가 없음",
@@ -360,6 +398,8 @@ class BuyFillMixin:
                 order_kind = "시장가" if order_type == "3" else (
                     f"{stex}지정가" if stex != "KRX" else "지정가"
                 )
+                if fok:
+                    order_kind = "확인 지정가 FOK"
                 result = await self.kiwoom_api.place_buy_order(
                     stock_code=signal.stock_code,
                     quantity=quantity,
@@ -369,16 +409,23 @@ class BuyFillMixin:
                 )
                 
                 if result.get("success"):
+                    order_id = result.get("order_id", "")
+                    if fok:
+                        fill = await self._ladder_fok_fill(signal.stock_code, order_id, quantity, order_price)
+                        if not fill:
+                            await self._update_signal_status(
+                                signal.id, "FAILED", f"FOK 전량 체결 미확인 · 주문번호 {order_id or '없음'} · 계좌 확인 필요",
+                            )
+                            return
+                        current_price = fill
                     msg = (
                         f"매수 주문 성공({order_kind}) {signal.stock_name} "
                         f"{quantity}주 @ {current_price:,}원"
                     )
                     logger.info(f"💰 [BUY_EXECUTOR] {msg}")
                     log_activity("BUY", msg, "info", stock_code=signal.stock_code, quantity=quantity)
-                    order_id = result.get("order_id", "")
                     await self._update_signal_status(signal.id, "ORDERED", "", order_id)
 
-                    meta = parse_signal_meta(signal)
                     is_add = bool(meta.get("is_add_buy"))
                     strategy = meta.get("strategy")
                     if not strategy and is_add:
@@ -450,7 +497,7 @@ class BuyFillMixin:
                         stock_code=signal.stock_code,
                     )
                     
-                    if attempt < self.max_retry_attempts - 1:
+                    if attempt < attempts - 1:
                         logger.info(f"💰 [BUY_EXECUTOR] {self.retry_delay_seconds}초 후 재시도")
                         await asyncio.sleep(self.retry_delay_seconds)
                     else:
@@ -459,7 +506,7 @@ class BuyFillMixin:
             except Exception as e:
                 logger.error(f"💰 [BUY_EXECUTOR] 매수 주문 실행 오류 (시도 {attempt + 1}): {e}")
                 
-                if attempt < self.max_retry_attempts - 1:
+                if attempt < attempts - 1:
                     await asyncio.sleep(self.retry_delay_seconds)
                 else:
                     await self._update_signal_status(signal.id, "FAILED", str(e))

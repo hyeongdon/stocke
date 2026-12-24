@@ -4,7 +4,7 @@ docs/PRD_RSI_LADDER.md 기준.
 - 1차 진입: (주봉 RSI 저점 OR 일봉 RSI 저점 에피소드 N회) AND 20/60 GC
   또는 가격 도달 모드(현재가 ≤ 매수 목표가, 장중 10분 감시)
 - 추가 매수: 장중 10분마다 현재가 ≤ 직전 체결가 × (1 - step%) 호가 내림, 하루 1단계, max_steps 까지
-  (주문은 항상 시장가, 직전 체결가는 ka10076 실제 체결가로 보정)
+  (즉시 매수는 시장가, 확인 매수는 상한 이내 지정가 FOK)
 - 매도: 무장 전에는 매도 없음. 무장(peak ≥ +15%) 후 S1 MA10 50% / S2 MA15 25% / S3 MA20 잔량
   익절은 알림 후 3분 유예(취소 없으면 매도)
 """
@@ -24,6 +24,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from utils.ladder_confirmation import check_confirmation, step_rule
 from utils.rwm_bowl import (
     is_week_closed,
     resample_weekly,
@@ -55,6 +56,7 @@ DEFAULT_PROFILE: Dict[str, Any] = {
     "gc_fresh_days": 3,
     "gc_near_pct": 2.0,
     "step_pct": 5.0,
+    "add_rules": None,             # 2차부터 적용할 확인 조건. 기존 계획은 가격 도달 즉시.
     "max_steps": 10,
     # equal=균등 / grow=아래로 많이(피라미드) / shrink=위에 많이(역피라미드)
     "alloc_mode": "equal",
@@ -298,12 +300,21 @@ def _split_amounts(budget: int, steps: int, mode: str, ratio: float) -> List[int
     return out
 
 
-def step_budget(plan: Dict[str, Any], step: int = 1) -> int:
+def plan_step_amounts(plan: Dict[str, Any]) -> List[int]:
     prof = merge_profile(plan.get("profile") or {})
-    amounts = step_amounts(
+    if "step_budgets" in plan:
+        amounts = plan["step_budgets"]
+        if not isinstance(amounts, list) or len(amounts) != prof["max_steps"]:
+            return [0] * prof["max_steps"]
+        return list(amounts)
+    return step_amounts(
         int(plan.get("budget") or 0), int(prof["max_steps"]), prof["alloc_mode"], prof["alloc_ratio"],
         bool(prof["first_boost"]), float(prof["first_boost_pct"]),
     )
+
+
+def step_budget(plan: Dict[str, Any], step: int = 1) -> int:
+    amounts = plan_step_amounts(plan)
     if int(step) <= 0:
         return amounts[-1]
     idx = max(0, min(int(step) - 1, len(amounts) - 1))
@@ -318,6 +329,25 @@ def step_qty(plan: Dict[str, Any], price: float, step: int = 1) -> int:
 
 def next_trigger(last_fill_price: float, step_pct: float) -> int:
     return tick_floor(float(last_fill_price) * (1.0 - float(step_pct) / 100.0))
+
+
+def confirmation_cap(trigger: int, rule: dict) -> int:
+    return tick_floor(trigger * (10000 + round(rule["cap_pct"] * 100)) // 10000)
+
+
+def plan_step_gaps(plan: Dict[str, Any]) -> List[float]:
+    """2차부터 순서대로, 각 차수 직전의 실제 체결가 대비 하락률."""
+    prof = merge_profile(plan.get("profile"))
+    return list(plan.get("step_gaps", [prof["step_pct"]] * (prof["max_steps"] - 1)))
+
+
+def plan_trigger(plan: Dict[str, Any]) -> Optional[int]:
+    filled = len(auto_fills(plan))
+    last = last_fill_price(plan)
+    gaps = plan_step_gaps(plan)
+    if not last or not 1 <= filled <= len(gaps):
+        return None
+    return next_trigger(last, gaps[filled - 1])
 
 
 def ladder_preview(base_price: float, budget: int, step_pct: float, max_steps: int,
@@ -682,7 +712,8 @@ def _num(v: Any) -> int:
         return 0
 
 
-def execution_avg_price(rows: Sequence[Dict[str, Any]], order_id: str) -> Optional[int]:
+def execution_avg_price(rows: Sequence[Dict[str, Any]], order_id: str, *,
+                        expected_qty: Optional[int] = None) -> Optional[int]:
     """ka10076 체결내역에서 주문번호의 가중평균 체결가. 체결 없으면 None."""
     key = str(order_id or "").strip().lstrip("0")
     if not key:
@@ -695,6 +726,8 @@ def execution_avg_price(rows: Sequence[Dict[str, Any]], order_id: str) -> Option
         if q > 0 and px > 0:
             qty += q
             amt += q * px
+    if expected_qty is not None and qty != expected_qty:
+        return None
     return int(round(amt / qty)) if qty else None
 
 
@@ -750,7 +783,9 @@ def judge_plan(plan: Dict[str, Any], *, price: float, bars: Sequence[Dict[str, A
 
     if out["sells"]:
         return out
-    add = evaluate_add_buy(plan, price=price, today=today)
+    add = evaluate_add_buy(plan, price=price, today=today, bars=bars)
+    if "add_watch" in add:
+        out["add_watch"] = add["add_watch"]
     out["trigger"] = add["trigger"]
     out["buy"] = add["buy"]
     out["notes"].extend(add["notes"])
@@ -841,14 +876,18 @@ def evaluate_price_entry(plan: Dict[str, Any], *, price: float) -> Dict[str, Any
     return out
 
 
-def evaluate_add_buy(plan: Dict[str, Any], *, price: float, today: date) -> Dict[str, Any]:
-    """추가 매수(-step% 사다리) 판정 — 현재가만 사용 (장중 감시 · 15:05 판정 공용).
+def evaluate_add_buy(plan: Dict[str, Any], *, price: float, today: date,
+                     bars: Optional[Sequence[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """추가 매수 판정 — 장중 감시·15:05·미리보기 공용. 계획을 직접 수정하지 않는다.
 
     반환: {"buy": {...} | None, "trigger": int | None, "notes": [..]}
     """
     out: Dict[str, Any] = {"buy": None, "trigger": None, "notes": []}
     prof = merge_profile(plan.get("profile"))
     if plan.get("status") != "ACTIVE" or plan.get("pending_buy") or plan.get("pending_sell"):
+        return out
+    if plan.get("add_buy_paused"):
+        out["notes"].append("자동 추가매수 보류 중")
         return out
     if plan.get("last_buy_date") == today.isoformat():
         return out
@@ -859,18 +898,36 @@ def evaluate_add_buy(plan: Dict[str, Any], *, price: float, today: date) -> Dict
     n_auto = len(auto_fills(plan))
     if n_auto >= int(prof["max_steps"]):
         return out
-    lp = last_fill_price(plan)
-    if not lp or not price or price <= 0:
+    trig = plan_trigger(plan)
+    if not trig or not price or price <= 0:
         return out
-    trig = next_trigger(lp, prof["step_pct"])
     out["trigger"] = trig
-    if price <= trig:
-        qty = step_qty(plan, price, step=n_auto + 1)
-        if qty > 0:
-            out["buy"] = {"step": n_auto + 1, "qty": qty, "price": int(price),
-                          "reason": f"{n_auto + 1}차 추가 (현재가 {int(price):,} ≤ 트리거 {trig:,})"}
-        else:
-            out["notes"].append("추가 수량 0 (예산 부족)")
+    step = n_auto + 1
+    rule = step_rule(plan, step)
+    if rule["mode"] == "invalid":
+        out["notes"].append("추가매수 조건 설정 확인 필요")
+        return out
+    cap = None
+    if rule["mode"] == "instant":
+        if price > trig:
+            return out
+        reason = f"{step}차 추가 (현재가 {int(price):,} ≤ 트리거 {trig:,})"
+    else:
+        cap = confirmation_cap(trig, rule)
+        result = check_confirmation(rule=rule, step=step, trigger=trig, cap=cap, price=int(price),
+                                    today=today, bars=bars or [], previous=plan.get("add_watch"))
+        out["add_watch"] = result["watch"]
+        if not result["ready"]:
+            out["notes"].append(result["note"])
+            return out
+        reason = f"{step}차 확인 매수 · {result['note']} · 상한 {cap:,}원"
+    qty = step_qty(plan, price, step=step)
+    if qty > 0:
+        out["buy"] = {"step": step, "qty": qty, "price": int(price), "reason": reason}
+        if cap is not None:
+            out["buy"]["cap"] = cap
+    else:
+        out["notes"].append("추가 수량 0 (예산 부족)")
     return out
 
 
@@ -1228,6 +1285,7 @@ class LadderStore:
             "pending_buy": None,
             "pending_sell": None,
             "buy_block": None,
+            "add_buy_paused": False,
             "last_buy_date": None,
             "paused_from": None,
             "last_judge": None,

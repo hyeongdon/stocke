@@ -19,7 +19,7 @@
     }
   </script>
   <link rel="stylesheet" href="/static/dashboard.css?v=149">
-  <link rel="stylesheet" href="/static/ladder.css?v=26">
+  <link rel="stylesheet" href="/static/ladder.css?v=30">
   <script src="/static/theme-sync.js?v=3"></script>
 </head>
 <body>
@@ -38,7 +38,7 @@
       </nav>
       <div class="topbar-actions ladder-top-actions">
         <span class="ld-mock-badge" id="modeBadge" title="계좌 모드 · 자동매매 상태">계좌 확인 중</span>
-        <span class="ld-judge-clock" id="judgeClock" title="추가 매수는 장중 10분마다 현재가로 감시 · 1차 진입·매도 판정은 매일 15:05">다음 판정 15:05</span>
+        <span class="ld-judge-clock" id="judgeClock" title="추가 매수 기본 10분 감시 · 확인 대기 중 1분 감시 · 매일 15:05 정기 판정">다음 판정 15:05</span>
         <span class="hint" id="lastJudge"></span>
         <button type="button" class="btn sm" id="btnRefresh" title="현재가·지표 다시 조회">↻</button>
         <button type="button" class="btn sm" id="btnJudge" title="지금 현재가로 판정하면 어떤 주문이 나갈지 미리 봅니다 (주문 없음)"><span class="ld-btn-label-full">판정 미리보기</span><span class="ld-btn-label-short">미리보기</span></button>
@@ -50,6 +50,18 @@
 
   <div class="wrap ladder-wrap">
     <section class="ld-summary" id="summaryCards"></section>
+    <details class="card ld-cash" id="cashCheck">
+      <summary>추가매수 현금 점검 <span class="hint">보유 종목 동시 하락 가정 · 주문 없음</span></summary>
+      <div class="card-body">
+        <div class="ld-cash-tools">
+          <div id="cashDrops" class="ld-filter" role="group" aria-label="현재가 대비 하락률"></div>
+          <button type="button" class="btn sm" id="cashRefresh">다시 계산</button>
+          <button type="button" class="btn sm" id="cashAlert" disabled>−3% 부족 알림</button>
+        </div>
+        <div id="cashResult" aria-live="polite"></div>
+        <div class="hint">자동 추가매수 한 차수만 계산합니다. 신규 진입·기존 대기 주문·예상 매도대금은 제외합니다. 가용 현금은 현금 보유 비율과 D+2 한도 반영 후 금액이며 실제 체결액과 다를 수 있습니다.</div>
+      </div>
+    </details>
 
     <div class="ld-main">
       <div class="card ld-list-card">
@@ -60,7 +72,7 @@
             <button type="button" class="btn sm" data-f="RSI_WAIT">진입 대기</button>
             <button type="button" class="btn sm" data-f="ACTIVE">감시중</button>
             <button type="button" class="btn sm" data-f="EXITING">익절 진행</button>
-            <button type="button" class="btn sm" data-f="FULL">10차·수동판단</button>
+            <button type="button" class="btn sm" data-f="FULL">차수 소진</button>
             <button type="button" class="btn sm" data-f="PAUSED">일시정지</button>
           </div>
         </div>
@@ -87,7 +99,7 @@
         </div>
         <div class="ld-legend hint">
           진행 점: <i class="ld-dot on"></i> 체결 <i class="ld-dot next"></i> 다음 매수 <i class="ld-dot"></i> 대기 ·
-          거리 = 현재가 대비 다음 매수가(장중 10분마다 현재가가 이 가격 이하면 매수) · ⚡ 3% 이내
+          거리 = 현재가 대비 다음 기준가 · 기본 10분 감시, 조건 확인 대기 중 1분 감시 · ⚡ 3% 이내
         </div>
       </div>
 
@@ -109,6 +121,41 @@
   </div>
 
   <aside class="ld-analysis-memo-float" id="analysisMemoFloat" aria-label="선택 종목 메모" hidden></aside>
+
+  <dialog class="ld-replan" id="shadowDialog" aria-labelledby="shadowTitle">
+    <div class="card-head">
+      <h3 id="shadowTitle">전략 비교</h3>
+      <form method="dialog"><button class="btn sm" autofocus>닫기</button></form>
+    </div>
+    <div class="ld-shadow" id="shadowBody" aria-live="polite"></div>
+  </dialog>
+
+  <dialog class="ld-replan" id="replanDialog" aria-labelledby="replanTitle">
+    <div class="card-head">
+      <h3 id="replanTitle">남은 차수 재설계</h3>
+      <button type="button" class="btn sm" id="replanClose">닫기</button>
+    </div>
+    <form class="ld-form" id="replanForm" autocomplete="off">
+      <div id="replanBasis"></div>
+      <div class="ld-replan-fields">
+        <label>남은 예산 (원)<input name="remaining" type="text" class="ld-money" inputmode="numeric" required></label>
+        <label>남은 매수 횟수<input name="count" type="number" min="1" step="1" required></label>
+        <label>일괄 하락 간격 (%)<input name="gap" type="number" min="0.5" max="50" step="any" placeholder="차수별 설정"></label>
+      </div>
+      <div class="hint">체결 차수는 고정됩니다. 남은 예산은 기존 배분 방식으로 나누고 1차 가중치는 다시 적용하지 않습니다.</div>
+      <details>
+        <summary>차수별 하락 간격 · 매수 조건</summary>
+        <div class="ld-rule-list" id="replanGaps"></div>
+      </details>
+      <div id="replanPreview" aria-live="polite"></div>
+      <div id="replanNotice" role="status"></div>
+      <div class="hint">각 기준가에서 한 차수씩 전부 체결된다는 가정입니다. 체결가·잔고·매도 조건에 따라 결과는 달라집니다. 수수료·세금 제외.</div>
+      <div class="ld-replan-footer">
+        <button type="button" class="btn" id="replanReset">기존 계획으로 초기화</button>
+        <button type="submit" class="btn primary" id="replanSave" disabled>변경 확인</button>
+      </div>
+    </form>
+  </dialog>
 
   <div class="ld-modal" id="newPlanModal" hidden>
     <div class="ld-modal-box card">
@@ -187,7 +234,7 @@
             </label>
           </div>
 
-          <div class="ld-form-sec">추가 매수 (장중 10분마다 현재가 기준 · 하루 1단계)</div>
+          <div class="ld-form-sec">추가 매수 (기본 10분 · 확인 대기 1분 · 하루 1단계)</div>
           <div class="ld-form-row">
             <label>하락 간격 %
               <input type="number" name="step" value="5" min="1" max="30" step="0.5">
@@ -196,6 +243,11 @@
               <input type="number" name="maxSteps" value="10" min="1" max="20">
             </label>
           </div>
+
+          <details class="ld-rule-settings">
+            <summary>차수별 매수 조건 <span class="hint" id="newRuleCount"></span></summary>
+            <div class="ld-rule-list" id="newRules"></div>
+          </details>
 
           <div class="ld-form-sec">매도</div>
           <label>익절 무장 수익률 %
@@ -221,7 +273,9 @@
   </div>
 
   <script src="/static/investor-history.js?v=8"></script>
-  <script src="/static/ladder.js?v=39"></script>
+  <script src="/static/ladder_conflict.js?v=1"></script>
+  <script src="/static/ladder_rules.js?v=1"></script>
+  <script src="/static/ladder.js?v=43"></script>
   <script src="/static/telegram-price-alert.js?v=3"></script>
 </body>
 </html>

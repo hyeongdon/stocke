@@ -1,6 +1,9 @@
+import asyncio
+from copy import deepcopy
+
 from fastapi import APIRouter, HTTPException
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from managers.rsi_ladder_scheduler import rsi_ladder_scheduler
 from utils.auto_trade_activity_log import log_activity
 
@@ -25,6 +28,21 @@ class LadderUpdateRequest(BaseModel):
 
 class LadderToggleRequest(BaseModel):
     enabled: bool
+
+
+class LadderCashAlertRequest(LadderToggleRequest):
+    account_mode: str
+
+
+class LadderAddBuyPauseRequest(BaseModel):
+    paused: bool
+
+
+class LadderReplanRequest(BaseModel):
+    remaining_budget: int = Field(strict=True, gt=0, le=10**12)
+    gaps: List[float] = Field(min_length=1, max_length=19)
+    rules: Optional[List[Dict[str, Any]]] = None
+    expected_revision: str = Field(min_length=64, max_length=64)
 
 
 class LadderSellRequest(BaseModel):
@@ -72,6 +90,21 @@ async def ladder_state(force: bool = False, plan_id: Optional[str] = None):
         )
     holdings = rsi_ladder_scheduler.reconcile()
     return await rsi_ladder_scheduler.state(force=force, plan_id=plan_id, holdings=holdings)
+
+
+@router.get("/api/ladder/cash-check")
+async def ladder_cash_check():
+    return await _ladder_acall(rsi_ladder_scheduler.cash_check())
+
+
+@router.put("/api/ladder/cash-alert")
+async def ladder_cash_alert(req: LadderCashAlertRequest):
+    return _ladder_call(rsi_ladder_scheduler.set_cash_alert, req.enabled, req.account_mode)
+
+
+@router.put("/api/ladder/plans/{plan_id}/add-buy-pause")
+async def ladder_add_buy_pause(plan_id: str, req: LadderAddBuyPauseRequest):
+    return await _ladder_acall(rsi_ladder_scheduler.set_add_buy_paused(plan_id, req.paused))
 
 
 @router.post("/api/ladder/enabled")
@@ -142,6 +175,76 @@ def _stock_directory() -> List[Dict[str, Any]]:
     return []
 
 
+def _shadow_index(code: str):
+    from utils.market_indices import fetch_index_year_points
+
+    market = next((r["market"].upper() for r in _stock_directory() if r["code"] == code), "")
+    if market not in ("KOSPI", "KOSDAQ"):
+        return None, []
+    key = market.lower()
+    return market, fetch_index_year_points([key]).get(key, [])
+
+
+async def _shadow_inputs(code, day, now, live):
+    from api.kiwoom_api import kiwoom_api
+    from utils.program_net_continuation import completed_program_slots
+
+    index, investors, program = await asyncio.gather(
+        asyncio.to_thread(_shadow_index, code),
+        kiwoom_api.get_stock_institution_foreign_history(code, days=5),
+        kiwoom_api.get_stock_program_time_series(code, date=day.strftime("%Y%m%d")),
+        return_exceptions=True,
+    )
+    market, points = index if isinstance(index, tuple) else (None, [])
+    history = investors.get("rows", []) if isinstance(investors, dict) and investors.get("success") else []
+    turn = None
+    if isinstance(program, dict) and program.get("success") and program.get("date") == day.strftime("%Y%m%d"):
+        slots = completed_program_slots(program.get("rows", []))
+        cutoff = now.hour * 60 + now.minute if live else 24 * 60
+        slots = [s for s in slots if s["minute_of_day"] < cutoff]
+        if len(slots) >= 2:
+            turn = slots[-2]["net_qty"] <= 0 < slots[-1]["net_qty"]
+    return market, points, history, turn
+
+
+@router.get("/api/ladder/plans/{plan_id}/shadow")
+async def ladder_shadow(plan_id: str):
+    """단일 계획의 읽기 전용 비교. 주문 스케줄러의 판정·체결 동기화는 호출하지 않는다."""
+    from utils.datetime_kst import now_kst
+    from utils.ladder_shadow import compare
+    from utils.market_hours import daily_bar_settled_date, is_krx_session
+
+    scheduler = rsi_ladder_scheduler
+    _ladder_call(scheduler._assert_state_consistent)
+    plan = deepcopy(_ladder_call(scheduler._get_plan, plan_id))
+    code = plan["code"]
+    pos = scheduler._holdings()[0].get(code)
+    if plan["status"] not in ("ACTIVE", "FULL") or not pos or not plan.get("fills"):
+        raise HTTPException(400, "보유 중인 활성·매수 완료 계획만 비교할 수 있습니다.")
+    now = now_kst()
+    live = is_krx_session(now)
+    settled = daily_bar_settled_date(now) or daily_bar_settled_date(now.replace(hour=7))
+    try:
+        bars = [b for b in await scheduler._bars(code, now) if b["date"] <= settled]
+        price = await scheduler._price(code) if live else None
+    except Exception as exc:
+        raise HTTPException(502, "일봉 또는 현재가를 조회하지 못했습니다.") from exc
+    if not bars or bars[-1]["date"] != settled:
+        raise HTTPException(422, "최근 확정 일봉이 없어 전략을 비교할 수 없습니다.")
+    if live and (not price or await scheduler._price(code, allow_fetch=False) != price):
+        raise HTTPException(422, "장중 현재가 확인이 필요합니다. 잠시 후 다시 시도하세요.")
+    day = now.date() if live else settled
+    market, points, history, turn = await _shadow_inputs(code, day, now, live)
+    if _ladder_call(scheduler._get_plan, plan_id) != plan or scheduler._holdings()[0].get(code) != pos:
+        raise HTTPException(409, "조회 중 계획 또는 보유 상태가 변경됐습니다. 다시 비교하세요.")
+    try:
+        return compare(plan, bars=bars, price=price if live else int(bars[-1]["close"]),
+                       today=now.date(), live=live, hold=pos["qty"], avg=pos["avg"],
+                       market=market, points=points, history=history, program_turn=turn)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/api/ladder/search")
 async def ladder_search(q: str = "", limit: int = 15):
     """새 계획 입력용 — 종목명/코드 검색 (정확 > 앞부분 > 포함, 같은 순위는 시총순)."""
@@ -201,6 +304,16 @@ async def ladder_set_sell_ladder(plan_id: str, req: LadderSellLadderRequest):
     log_activity("SYSTEM", f"매도사다리 {'등록' if plan['sell_ladder']['enabled'] else '해제'} "
                  f"{plan.get('name')}({plan['code']})", "info", stock_code=plan["code"])
     return {"plan_id": plan_id, "sell_ladder": plan["sell_ladder"]}
+
+
+@router.post("/api/ladder/plans/{plan_id}/replan-preview")
+async def ladder_replan_preview(plan_id: str, req: LadderReplanRequest):
+    return await _ladder_acall(rsi_ladder_scheduler.replan(plan_id, **req.model_dump()))
+
+
+@router.put("/api/ladder/plans/{plan_id}/replan")
+async def ladder_replan(plan_id: str, req: LadderReplanRequest):
+    return await _ladder_acall(rsi_ladder_scheduler.replan(plan_id, apply=True, **req.model_dump()))
 
 
 @router.post("/api/ladder/plans/{plan_id}/{action}")

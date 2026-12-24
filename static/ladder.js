@@ -1,11 +1,14 @@
 'use strict';
 
 (function () {
+  const rulesUI = window.LadderRules;
+  const newRules = document.getElementById('newRules');
+  const conditional = p => p.next_rule && p.next_rule.mode !== 'instant';
   const STATUS_LABEL = {
     RSI_WAIT: '진입 대기',
     ACTIVE: '감시중',
     EXITING: '익절 진행',
-    FULL: '10차·수동판단',
+    FULL: '차수 소진',
     PAUSED: '일시정지',
     DONE: '종료',
   };
@@ -270,6 +273,7 @@
 
   function planAmounts(p) {
     const pr = prof(p);
+    if (p.step_budgets) return p.step_budgets;
     return stepAmounts(p.budget, maxSteps(p), pr.alloc_mode, pr.alloc_ratio, pr.first_boost, pr.first_boost_pct);
   }
 
@@ -289,21 +293,26 @@
     const entryPx = pr.entry_mode === 'price' && pr.entry_price > 0 ? pr.entry_price : (p.price || 0);
     const first = auto[0] ? auto[0].price : entryPx;
     const rows = [];
-    let cumQty = 0, cumAmt = 0, prev = null;
+    let cumQty = 0, cumAmt = 0, prev = null, basis = 0;
     for (let n = 1; n <= steps; n++) {
       const f = auto[n - 1];
       let price;
       if (f) price = f.price;
       else if (n === 1) price = entryPx;
-      else price = tickFloor(prev * (1 - stepPct / 100));
+      else price = tickFloor(prev * (1 - ((p.step_gaps || [])[n - 2] || stepPct) / 100));
       const qty = f ? f.qty : (price ? Math.floor((amounts[n - 1] || 0) / price) : 0);
+      if (!f && n === auto.length + 1 && p.hold && p.avg) {
+        cumQty = p.hold;
+        basis = p.hold * p.avg;
+      }
       cumQty += qty;
       cumAmt += qty * price;
+      basis += qty * price;
       rows.push({
         step: n, price, qty, amount: qty * price, cumAmt,
         fromFirst: first ? (price / first - 1) * 100 : 0,
-        avgAfter: cumQty ? cumAmt / cumQty : 0,
-        fromAvg: cumQty && cumAmt ? (price / (cumAmt / cumQty) - 1) * 100 : null,
+        avgAfter: cumQty ? basis / cumQty : 0,
+        fromAvg: cumQty && basis ? (price / (basis / cumQty) - 1) * 100 : null,
         state: f ? 'filled' : n === auto.length + 1 ? 'next' : 'pending',
         date: f ? md(f.at) : '',
       });
@@ -340,6 +349,10 @@
     badge.classList.toggle('warn', !d.auto_trade_on || !d.enabled);
     const lj = d.last_judge || {};
     document.getElementById('lastJudge').textContent = lj.at ? '마지막 판정 ' + hm(lj.at) + ' (' + (lj.trigger || '') + ')' : '판정 기록 없음';
+    const alertBtn = document.getElementById('cashAlert');
+    alertBtn.disabled = false;
+    alertBtn.textContent = '−3% 텔레그램 알림 ' + (d.cash_alert_enabled ? 'ON' : 'OFF');
+    alertBtn.setAttribute('aria-pressed', String(!!d.cash_alert_enabled));
   }
 
   function renderSummary() {
@@ -350,9 +363,16 @@
       cost += (p.hold || 0) * (p.avg || 0);
       budget += p.budget || 0;
       evalAmt += p.eval_amount || 0;
-      if (p.next_trigger && p.price && p.price <= p.next_trigger) buyNear++;
-      if (p.exit_preview && p.exit_preview.sells && p.exit_preview.sells.length) sellFire++;
-      if (p.status === 'RSI_WAIT' && p.market && p.market.entry && p.market.entry.ok) entryOk++;
+      if (p.pending_sell || p.pending_buy || p.status === 'PAUSED') return;
+      if (p.exit_preview && p.exit_preview.sells && p.exit_preview.sells.length) { sellFire++; return; }
+      if (buyBlock(p)) return;
+      if (!conditional(p) && !p.add_buy_paused && p.last_buy_date !== state.data.now.slice(0, 10) &&
+          p.next_trigger && p.price && p.price <= p.next_trigger && planAmounts(p)[p.auto_steps] >= p.price) buyNear++;
+      if (p.status === 'RSI_WAIT' && p.price && planAmounts(p)[0] >= p.price) {
+        const pr = prof(p);
+        if (pr.entry_mode === 'price' ? p.price <= pr.entry_price :
+          pr.entry_mode !== 'manual' && p.market && p.market.entry && p.market.entry.ok) entryOk++;
+      }
     });
     const pnl = evalAmt - cost;
     const pnlPct = cost ? (pnl / cost) * 100 : 0;
@@ -360,12 +380,85 @@
       { k: '사다리', v: live.length + '개', s: ['ACTIVE', 'RSI_WAIT', 'EXITING', 'FULL'].map((st) => STATUS_LABEL[st] + ' ' + live.filter((p) => p.status === st).length).join(' · ') },
       { k: '보유 원가 / 계획', v: fmt(cost / 10000) + '만', s: '계획 ' + fmt(budget / 10000) + '만 (' + (budget ? ((cost / budget) * 100).toFixed(0) : 0) + '%)' },
       { k: '평가손익', v: '<span class="' + cls(pnl) + '">' + (pnl > 0 ? '+' : '') + fmt(pnl / 10000) + '만</span>', s: '<span class="' + cls(pnlPct) + '">' + fmtPct(pnlPct) + '</span> (보유분)' },
-      { k: '예수금 부족', v: cashBlocked ? ('<span class="down">' + cashBlocked + '개</span>') : '0개', s: cashBlocked ? '자동 매수 중지 · 상세에서 해제' : '매수 가능' },
-      { k: '지금 판정하면', v: '<span class="' + (buyNear ? 'ld-near' : '') + '">매수 ' + (buyNear + entryOk) + '</span> · <span class="' + (sellFire ? 'up' : '') + '">매도 ' + sellFire + '</span>', s: '추가매수는 장중 10분 감시 · 진입·매도는 15:05' },
+      { k: '예수금 부족', v: cashBlocked ? ('<span class="down">' + cashBlocked + '개</span>') : '0개', s: '추가매수 보류 ' + live.filter(p => p.add_buy_paused).length + '개 · 상세에서 변경' },
+      { k: '지금 판정하면', v: '<span class="' + (buyNear ? 'ld-near' : '') + '">매수 ' + (buyNear + entryOk) + '</span> · <span class="' + (sellFire ? 'up' : '') + '">매도 ' + sellFire + '</span>', s: '확인 대기 ' + live.filter(p => p.add_watch).length + '개 · 조건부 매수는 제외' },
     ];
     document.getElementById('summaryCards').innerHTML = cards
       .map((c) => '<div class="ld-stat"><div class="k">' + c.k + '</div><div class="v">' + c.v + '</div><div class="s">' + c.s + '</div></div>')
       .join('');
+  }
+
+  // 펼쳤을 때만 조회한다. 하락률 변경과 가상 제외는 서버 설정에 영향을 주지 않는다.
+  const cashView = { data: null, drop: 3, excluded: new Set(), generation: 0, timer: null };
+  function renderCashTotal() {
+    const data = cashView.data;
+    const s = data.scenarios.find(item => item.drop === cashView.drop);
+    const buys = s.rows.filter(r => r.amount && !cashView.excluded.has(r.id));
+    const total = buys.reduce((sum, r) => sum + r.amount, 0);
+    const left = data.cash - total;
+    const verdict = !s.complete ? '일부 종목 미확인 · 잔액 계산 보류'
+      : data.cash == null ? '잔고 재조회 필요'
+      : fmt(Math.abs(left)) + (left < 0 ? '원 부족' : '원 남음');
+    const excluded = s.rows.filter(r => r.amount && cashView.excluded.has(r.id)).length;
+    document.getElementById('cashTotal').innerHTML =
+      '<strong class="' + (!s.complete || data.cash == null || left < 0 ? 'ld-cash-warn' : '') + '">' + verdict + '</strong>' +
+      '<span>가용 ' + (data.cash == null ? '미확인' : fmt(data.cash) + '원') + ' · 추가매수 ' + buys.length +
+      '건 ' + fmt(total) + '원' + (excluded ? ' · 가상 제외 ' + excluded + '건 (' + fmt(s.total - total) + '원)' : '') +
+      (s.rows.some(r => r.conditional) ? ' · 확인 매수 제외' : '') + '</span>';
+  }
+  function renderCash() {
+    const d = cashView.data;
+    const s = d.scenarios.find(item => item.drop === cashView.drop);
+    const buttons = document.getElementById('cashDrops');
+    buttons.innerHTML = d.scenarios.map(x => '<button type="button" data-drop="' + x.drop +
+      '" class="btn sm' + (x === s ? ' active' : '') + '" aria-pressed="' + (x === s) + '">' +
+      (x.drop ? '−' + x.drop + '%' : '현재가') + '</button>').join('');
+    const el = document.getElementById('cashResult');
+    if (!s.rows.length) {
+      el.textContent = '점검할 보유 사다리가 없습니다. 1차 진입 대기 종목은 제외됩니다.';
+      return;
+    }
+    const rows = s.rows.map(r => {
+      const id = esc(r.id);
+      const checked = cashView.excluded.has(r.id);
+      return '<div class="ld-cash-row"><button type="button" class="btn sm" data-detail="' + id + '">' +
+        esc(r.name) + ' 상세</button><span>가정가 ' + fmt(r.price) + ' · 다음 매수가 ' + fmt(r.trigger) + '</span>' +
+        '<span>' + (r.amount ? r.step + '차 ' + fmt(r.qty) + '주 · ' + fmt(r.amount) + '원' : esc(r.reason)) + '</span>' +
+        (r.amount ? '<label><input type="checkbox" data-exclude="' + id + '" ' + (checked ? 'checked' : '') +
+          ' aria-label="' + esc(r.name) + ' 계산에서 제외"> 계산에서 제외</label>' : '') + '</div>';
+    }).join('');
+    el.innerHTML = '<div id="cashTotal"></div><div class="hint">' + esc(hm(d.as_of)) + ' 기준 · ' +
+      esc(d.source) + (d.next_day ? ' · 다음 거래일 가정' : '') +
+      (d.active ? '' : ' · 자동감시 또는 자동매매 OFF, 감시 가정으로 계산') +
+      ' · 실제 보류는 종목 상세에서 변경하세요.</div><div class="ld-cash-rows">' + rows + '</div>';
+    renderCashTotal();
+  }
+  async function loadCash(retry = true) {
+    const gen = ++cashView.generation;
+    clearTimeout(cashView.timer);
+    cashView.data = null;
+    const el = document.getElementById('cashResult');
+    document.getElementById('cashDrops').replaceChildren();
+    if (!document.getElementById('cashCheck').open) return;
+    el.textContent = '가용 현금과 시세 확인 중…';
+    try {
+      const data = await api('GET', '/api/ladder/cash-check');
+      if (gen !== cashView.generation) return;
+      if (state.data && state.data.account_mode !== data.account_mode) throw new Error('계좌 모드 변경 · 새로고침하세요.');
+      cashView.data = data;
+      renderCash();
+      if (retry && (data.cash == null || !data.scenarios[0].complete)) {
+        cashView.timer = setTimeout(() => loadCash(false), 3000);
+      } else {
+        cashView.timer = setTimeout(() => {
+          cashView.data = null;
+          document.getElementById('cashDrops').replaceChildren();
+          el.textContent = '조회 후 1분 경과 · 다시 계산해 주세요.';
+        }, 60000);
+      }
+    } catch (e) {
+      if (gen === cashView.generation) el.textContent = '현금 점검 실패 · ' + e.message;
+    }
   }
 
   function dotsHtml(p) {
@@ -443,6 +536,9 @@
         else if (e) nextCell = 'RSI ' + (e.r1 || e.r2 ? '✓' : '✗') + ' · GC ' + (e.g ? '✓' : e.gc && e.gc.state === 'near' ? '임박' : '✗');
         distCell = e && e.ok && mode === 'auto' ? '<span class="ld-near">충족</span>' : '<span class="hint">대기</span>';
       }
+    } else if (p.status === 'ACTIVE' && p.add_buy_paused) {
+      nextCell = '<span class="ld-chip block">추가매수 보류</span>';
+      distCell = '<span class="hint">매도 유지</span>';
     } else if (p.status === 'ACTIVE' && buyBlock(p)) {
       const b = buyBlock(p);
       nextCell = b.kind === 'no_cash'
@@ -453,6 +549,8 @@
       const dist = p.price ? (p.next_trigger / p.price - 1) * 100 : null;
       nextCell = fmt(p.next_trigger) + ' <span class="sub">' + (p.auto_steps + 1) + '차</span>';
       distCell = '<span class="' + (dist != null && Math.abs(dist) <= NEAR_PCT ? 'ld-near' : '') + '">' + fmtPct(dist) + '</span>';
+      if (conditional(p)) nextCell += '<br><span class="sub">' + rulesUI.label(p.next_rule) + '</span>';
+      if (p.add_watch) distCell = '<span class="ld-near">확인 대기</span>';
     } else if (p.status === 'FULL') {
       nextCell = '<span class="down">수동 판단</span>';
     } else if (p.status === 'EXITING') {
@@ -592,7 +690,7 @@
       const armPct = Number((p.sell_ladder || {}).arm_pct) || 0;
       const peak = Number(p.peak_pnl_pct) || 0;
       const armFlags = p.sell_arm_flags || {};
-      h = '<div class="ld-panel"><div class="ld-panel-head">매도사다리 <span class="hint">가격=장중 10분 · MA=15:05 · 도달/이탈 · 상회·하회 확인</span></div>';
+      h = '<div class="ld-panel"><div class="ld-panel-head">매도사다리 <span class="hint">가격=장중 ' + (p.add_watch ? '1분' : '10분') + ' · MA=15:05 · 도달/이탈 · 상회·하회 확인</span></div>';
       if (armPct > 0) {
         const armedOk = !!p.armed || peak >= armPct;
         h += '<div class="ld-cond ' + (armedOk ? 'ok' : 'no') + '"><span class="mark">' + (armedOk ? '✓' : '·') + '</span>익절 무장 +' + armPct + '% (이탈 차수)<span class="val">최고 ' + fmtPct(peak) + '</span></div>';
@@ -651,7 +749,9 @@
     return '<div class="ld-panel ld-panel-block"><div class="ld-panel-head">' + title + '</div>' +
       '<div class="ld-verdict manual">' + esc(step + (b.reason || '자동 매수 재시도 중지')) +
       (b.at ? ' <span class="hint">· ' + md(b.at) + '</span>' : '') +
-      '</div><div class="hint">예수금을 채운 뒤 [매수차단 해제]를 누르면 다시 감시합니다. 재개·수동매수도 차단을 풉니다.</div></div>';
+      '</div><div class="hint">' + (b.kind === 'check_fill'
+        ? '증권사 주문·체결 내역과 보유 수량을 먼저 대조하세요. 확인 전에는 차단 해제나 수동 매수를 하지 마세요.'
+        : '예수금을 채운 뒤 [매수차단 해제]를 누르면 다시 감시합니다. 재개·수동매수도 차단을 풉니다.') + '</div></div>';
   }
 
   function chartSvg(p, ladder) {
@@ -740,6 +840,34 @@
     return svg + '</svg>';
   }
 
+  function recovery(avg, price) {
+    return price ? fmtPct(Math.max(0, (avg / price - 1) * 100), 2) : '—';
+  }
+
+  function addEffect(p) {
+    if (p.status !== 'ACTIVE' || !p.hold || !p.avg || !p.next_trigger) return '';
+    const px = p.price;
+    const qty = px > 0 ? Math.floor(planAmounts(p)[p.auto_steps] / px) : 0;
+    let h = '<section class="ld-effect"><div class="ld-effect-head"><strong>추가매수 효과</strong>';
+    if (p.replan_revision) h += '<button type="button" class="btn sm" data-replan>남은 차수 재설계</button>';
+    h += '</div>';
+    if (p.pending_buy || p.pending_sell) return h + '<div class="hint">주문 대기 중 · 체결 확인 후 다시 계산합니다.</div></section>';
+    if (conditional(p)) {
+      h += '<div class="ld-rule-status"><strong>' + (p.auto_steps + 1) + '차 · ' + rulesUI.label(p.next_rule) +
+        '</strong> · 기준가 ' + fmt(p.next_trigger) + '원 · 상한 ' + fmt(p.next_cap) + '원' +
+        '<div>' + (p.add_watch ? '확인 대기 · ' + esc(p.add_watch.note) + ' · 1분 감시'
+          : '기준가 이하 도달 후 확인 시작') + '</div></div>';
+    }
+    if (!qty) return h + '<div class="hint">' + (px ? '현재가로 1주 미만입니다.' : '현재가 확인 필요') + '</div></section>';
+    const avg = (p.hold * p.avg + qty * px) / (p.hold + qty);
+    const pnl = p.hold * (px - p.avg);
+    return h + '<div class="hint">현재가 ' + fmt(px) + '원에 ' + fmt(qty) + '주 가정 · 추가 ' + fmt(px * qty) + '원</div>' +
+      '<div class="ld-effect-line"><span>평단</span><b>' + fmt(p.avg) + ' → ' + fmt(avg) + '원</b></div>' +
+      '<div class="ld-effect-line"><span>평가수익률</span><b>' + fmtPct((px / p.avg - 1) * 100, 2) + ' → ' + fmtPct((px / avg - 1) * 100, 2) + '</b></div>' +
+      '<div class="ld-effect-line"><span>본전까지 상승률</span><b>' + recovery(p.avg, px) + ' → ' + recovery(avg, px) + '</b></div>' +
+      '<div class="hint">평가손익 ' + fmt(pnl) + '원으로 동일 · 비용 제외 · 자동매수 조건과 별개</div></section>';
+  }
+
   function renderDetail() {
     const p = plans().find((x) => x.id === state.selectedId);
     const title = document.getElementById('detailTitle');
@@ -755,12 +883,17 @@
     const ladder = buildLadder(p);
     title.innerHTML = esc(p.name) + ' <span class="hint">' + p.code + '</span> <span class="ld-badge ' + p.status + '">' + STATUS_LABEL[p.status] + '</span>' + pendingTag(p);
     let btns = '';
+    if (p.hold > 0 && ['ACTIVE', 'FULL'].includes(p.status)) {
+      btns += '<button type="button" class="btn sm" data-act="shadow" title="기존 전략과 모의 판정을 비교합니다. 주문 없음">전략 비교</button>';
+    }
     if (canEdit(p)) btns += '<button type="button" class="btn sm" data-act="edit">수정</button>';
     if (p.status === 'RSI_WAIT') btns += '<button type="button" class="btn sm primary" data-act="buy">1차 수동 매수</button>';
     if (['ACTIVE', 'FULL'].includes(p.status)) btns += '<button type="button" class="btn sm" data-act="buy">수동 추가 매수</button>';
+    if (p.status === 'ACTIVE') btns += '<button type="button" class="btn sm" data-act="addBuyPause">' +
+      (p.add_buy_paused ? '추가매수 보류 해제' : '추가매수만 보류') + '</button>';
     if (buyBlock(p) && p.status !== 'DONE') btns += '<button type="button" class="btn sm" data-act="clearBuyBlock" title="예수금 확보 후 자동 매수 재시도 허용">매수차단 해제</button>';
     if (p.status === 'PAUSED') btns += '<button type="button" class="btn sm" data-act="resume">재개</button>';
-    else if (p.status !== 'DONE') btns += '<button type="button" class="btn sm" data-act="pause">일시정지</button>';
+    else if (p.status !== 'DONE') btns += '<button type="button" class="btn sm" data-act="pause">매수·매도 정지</button>';
     if (p.pending_sell && p.pending_sell.status === 'HOLD') {
       btns += '<button type="button" class="btn sm primary" data-act="sellNow">바로 익절</button>';
       btns += '<button type="button" class="btn sm" data-act="sellCancel">이번 익절 취소</button>';
@@ -791,6 +924,12 @@
     ];
     let html = '<div class="ld-detail-meta">' + meta.map((x) => '<div><div class="k">' + x.k + '</div><div class="v">' + x.v + '</div></div>').join('') + '</div>';
     html += buyBlockPanel(p);
+    html += addEffect(p);
+    if (p.add_buy_paused && p.status !== 'DONE') {
+      html += '<div class="ld-verdict wait">자동 추가매수 보류 중 · 수동 매수와 기존 주문은 별개입니다.</div>';
+    }
+    const warning = sellLadderOn(p) && window.ladderStopWarning(p, p.sell_ladder.stop_loss_price);
+    if (warning) html += '<div class="ld-verdict wait">' + esc(warning) + '</div>';
     html += '<section class="ld-financial" data-financial-panel data-code="' + esc(p.code) + '" aria-label="재무 요약"></section>';
     if (p.status === 'DONE') {
       html += '<div class="ld-verdict manual">종료된 사이클' + (p.closed_at ? ' · ' + hm(p.closed_at) : '') + '</div>';
@@ -814,9 +953,15 @@
       else if (r.state === 'manual') label = '수동 추가';
       else if (r.state === 'next') {
         if (buyBlock(p)) label = buyBlock(p).kind === 'no_cash' ? '예수금 부족' : '매수 차단';
+        else if (p.add_buy_paused) label = '추가매수 보류';
+        else if (p.add_watch) label = '확인 대기';
         else label = p.status === 'ACTIVE' ? '장중 감시' : p.status === 'RSI_WAIT' ? '진입 대기' : '정지';
       }
       else label = '대기';
+      const rule = (prof(p).add_rules || [])[r.step - 2];
+      if (rule && rule.mode !== 'instant' && !['filled', 'manual'].includes(r.state)) {
+        label += ' · ' + rulesUI.label(rule);
+      }
       return '<tr class="' + r.state + '"><td>' + r.step + '차</td>' +
         '<td><span class="ld-step-state ' + r.state + '">' + label + '</span></td>' +
         '<td class="r">' + fmt(r.price) + '</td>' +
@@ -1040,8 +1185,14 @@
   async function load(force) {
     const gen = ++loadGen;
     try {
-      state.data = await api('GET', '/api/ladder/state' + (force ? '?force=true' : ''));
+      const data = await api('GET', '/api/ladder/state' + (force ? '?force=true' : ''));
       if (gen !== loadGen) return;
+      const changedMode = state.data && state.data.account_mode !== data.account_mode;
+      state.data = data;
+      if (changedMode || force) {
+        cashView.excluded.clear();
+        loadCash();
+      }
       const ps = plans();
       if (state.pendingSelectId) {
         const want = state.pendingSelectId;
@@ -1083,15 +1234,80 @@
     }
   }
 
+  function shadowHtml(r) {
+    const money = v => v == null ? '—' : fmt(v) + '원';
+    const verdict = (title, d, trigger) => {
+      const label = { buy: '매수', sell: '매도', hold: '보류' }[d.action];
+      return `<div><span>${title}</span><strong>${label}${d.qty ? ' ' + fmt(d.qty) + '주' : ''}</strong>
+        ${trigger ? `<div>추가매수 기준 ${money(trigger)}</div>` : ''}<div>${esc(d.reason)}</div></div>`;
+    };
+    const risks = Object.entries(r.risks);
+    const hits = risks.filter(([, hit]) => hit).length;
+    const incomplete = r.factors.some(f => f.hit == null);
+    const rs = r.relative_pp == null ? '자료 부족' : fmtPct(r.relative_pp, 2) + 'p';
+    const line = (name, value) => `<div class="ld-effect-line"><span>${esc(name)}</span><b>${esc(value)}</b></div>`;
+    let html = `<div>${esc(r.date)} 확정 일봉 · ${r.live ? '장중 현재가' : '종가'} ${money(r.price)} · 모의 판정 전용</div>
+      <div class="ld-shadow-pair">${verdict('기존 전략', r.original, r.trigger)}
+      ${verdict('고도화 전략', r.shadow, r.dynamic_trigger)}</div>
+      <section><strong>1단계 · 추가매수 위험 점검</strong>
+      ${line((r.market || '시장 미확인') + ' 대비 5일 수익률', rs)}
+      ${line('ATR(14) 하락 간격', '−' + r.gap_pct.toFixed(2) + '%')}
+      <details><summary>추세 위험 ${hits}개 · 2개부터 매수 보류</summary>
+      ${risks.map(([k, v]) => line(k, v == null ? '자료 부족' : v ? '해당' : '해당 없음')).join('')}</details></section>
+      <section><strong>2단계 · 수급 ${fmt(r.score)}점${incomplete ? ' (미확정)' : ''}</strong>
+      ${r.factors.map(f => line(f.label, f.hit == null ? '자료 부족' : (f.hit ? '+' + f.weight : '0') + '점')).join('')}
+      <div class="hint">80점부터 전액 · 60점부터 절반 · 40~59점은 전일 고가 돌파 후 절반 · 미확정 시 추가매수 보류</div></section>`;
+    const c = r.rotation;
+    html += '<section><strong>순환매매 시나리오</strong>';
+    if (c) {
+      html += line(`${c.step}차 +5% 목표가`, money(c.target) + (c.ready ? ' 도달' : ' 대기')) +
+        line(`가상 매도 ${fmt(c.qty)}주 × ${money(c.sell_price)}`, money(c.reserve)) +
+        line('해당 차수 기준 손익', money(c.lot_pnl)) +
+        line('계좌 평단 기준 손익', money(c.account_pnl)) +
+        (c.account_pnl < 0 ? '<div class="ld-shadow-warn">계좌 평단 기준으로는 손실이 발생합니다.</div>' : '') +
+        `<div class="hint">매도대금으로 ${money(c.rebuy_price)}에 ${fmt(c.qty)}주 재매수 가정 · 수수료·세금 제외</div>`;
+    } else {
+      html += '<div>마지막 체결이 2차 이상 정규 매수이고 잔여 수량이 2주 이상일 때 계산합니다.</div>';
+    }
+    return html + '</section><div class="hint">조회 시점의 비교입니다. 주문을 내거나 기존 계획·체결 내역을 변경하지 않습니다.</div>';
+  }
+
+  let shadowRequest = 0;
+  async function openShadow(p) {
+    const dialog = document.getElementById('shadowDialog');
+    const body = document.getElementById('shadowBody');
+    const request = ++shadowRequest;
+    document.getElementById('shadowTitle').textContent = (p.name || p.code) + ' · 전략 비교';
+    body.textContent = '일봉·시장 지수·수급을 확인하고 있습니다…';
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    try {
+      const r = await api('GET', '/api/ladder/plans/' + encodeURIComponent(p.id) + '/shadow');
+      if (dialog.open && request === shadowRequest) body.innerHTML = shadowHtml(r);
+    } catch (err) {
+      if (dialog.open && request === shadowRequest) body.textContent = err.message || '전략 비교에 실패했습니다.';
+    }
+  }
+
   function onAction(act) {
     const p = plans().find((x) => x.id === state.selectedId);
     if (!p) return;
     const base = '/api/ladder/plans/' + p.id;
+    if (act === 'shadow') return openShadow(p);
     if (act === 'edit') return openEdit(p);
+    if (act === 'addBuyPause') {
+      const paused = !p.add_buy_paused;
+      const text = paused ? '자동 추가매수만 보류할까요?\n매도 판정은 유지하며 이미 생성된 신호·주문은 취소되지 않습니다.'
+        : '자동 추가매수 보류를 해제할까요?\n다음 감시에서 조건 충족 시 주문할 수 있습니다. 기존 매수 차단은 유지합니다.';
+      if (!confirm(p.name + ' · ' + text)) return;
+      return run(() => api('PUT', base + '/add-buy-pause', { paused }), r =>
+        (paused ? '자동 추가매수 보류' : '추가매수 보류 해제') + (r.pending_buy ? ' · 기존 매수 대기 중' : ''));
+    }
     if (act === 'pause') return run(() => api('POST', base + '/pause'), '일시정지 — 자동 매수·매도 판정 중지');
     if (act === 'resume') return run(() => api('POST', base + '/resume'), '재개');
     if (act === 'clearBuyBlock') {
-      return run(() => api('POST', base + '/clear-buy-block'), '매수 차단 해제 — 예수금 확인 후 다시 감시');
+      if (buyBlock(p)?.kind === 'check_fill' && !confirm('증권사 체결 내역과 보유 수량을 대조했나요? 해제하면 자동 매수가 재개됩니다.')) return;
+      return run(() => api('POST', base + '/clear-buy-block'), '매수 차단 해제 — 다시 감시');
     }
     if (act === 'finish') {
       if (!confirm(p.name + ' 사이클을 종료할까요?')) return;
@@ -1106,7 +1322,8 @@
       const amounts = planAmounts(p);
       const slice = amounts[Math.min(done, amounts.length - 1)] || 0;
       const qty = p.price ? Math.floor(slice / p.price) : 0;
-      if (!confirm(p.name + ' 수동 매수: 현재가 약 ' + fmt(p.price) + ' × ' + qty + '주 (시장가 주문)')) return;
+      if (!confirm(p.name + ' 수동 매수: 현재가 약 ' + fmt(p.price) + ' × ' + qty + '주 (시장가 주문)' +
+        (conditional(p) ? '\n수동 매수에는 반등·돌파 조건과 지정가 상한이 적용되지 않습니다.' : ''))) return;
       return run(() => api('POST', base + '/buy'), (r) => '매수 신호 ' + r.qty + '주 @ ' + fmt(r.price) + ' — 체결 확인 중');
     }
     if (act === 'sellNow' || act === 'sellCancel') {
@@ -1121,6 +1338,140 @@
       if (!confirm(p.name + ' ' + fmt(q) + '주 ' + (all ? '전량' : '50%') + ' 매도할까요?')) return;
       return run(() => api('POST', base + '/sell', { mode: all ? 'all' : 'half' }), (r) => '매도 대기 ' + r.qty + '주 — 손절 감시 루프에서 주문');
     }
+  }
+
+  // 편집 중 목록이 갱신돼도 처음 확인한 보유/체결 기준으로만 저장한다.
+  function bindReplan() {
+    const dialog = document.getElementById('replanDialog');
+    const form = document.getElementById('replanForm');
+    const { remaining, count, gap } = form.elements;
+    const fields = document.getElementById('replanGaps');
+    const preview = document.getElementById('replanPreview');
+    const notice = document.getElementById('replanNotice');
+    const save = document.getElementById('replanSave');
+    let plan, timer, generation = 0, confirmed = null;
+
+    function gaps() {
+      return Array.from(fields.querySelectorAll('[data-gap]'), input => input.valueAsNumber);
+    }
+    function show(result) {
+      const { before, after, error } = result;
+      const first = r => r.rows[0];
+      const pair = (text, fn) => '<tr><th>' + text + '</th><td>' + fn(before) + '</td><td>' + fn(after) + '</td></tr>';
+      preview.innerHTML = '<table class="ld-table"><thead><tr><th>예상 비교</th><th>기존</th><th>변경 후</th></tr></thead><tbody>' +
+        pair('다음 조건', r => rulesUI.label(first(r).rule)) +
+        pair('다음 기준가', r => fmt(first(r).price) + '원 × ' + fmt(first(r).qty) + '주') +
+        pair('다음 평단', r => fmt(first(r).avg) + '원') +
+        pair('다음 본전 상승률', r => recovery(first(r).avg, first(r).price)) +
+        pair('남은 매수액', r => fmt(r.amount) + '원') +
+        pair('최종 평단', r => fmt(r.avg) + '원') +
+        pair('최종 보유', r => fmt(r.qty) + '주') +
+        '</tbody></table><div class="ld-table-scroll"><table class="ld-table"><thead><tr><th>차수</th><th>간격</th><th>조건</th><th>상한</th><th>기준가</th><th>배정액</th><th>수량</th><th>평단</th></tr></thead><tbody>' +
+        after.rows.map(r => '<tr' + (r.stop_conflict || !r.qty ? ' class="ld-cash-warn"' : '') + '><td>' + r.step +
+          '차</td><td>−' + r.gap + '%</td><td>' + rulesUI.label(r.rule) + '</td><td>' + fmt(r.cap) + '</td><td>' + fmt(r.price) + '</td><td>' + fmt(r.budget) + '</td><td>' +
+          fmt(r.qty) + '주</td><td>' + fmt(r.avg) + '</td></tr>').join('') + '</tbody></table></div>';
+      const conflict = after.rows.find(r => r.stop_conflict);
+      notice.textContent = [error, conflict && (conflict.step + '차에서 손절가와 겹칩니다. 실제 감시는 매도가 우선입니다.')].filter(Boolean).join(' ');
+      save.disabled = !!error;
+    }
+    function update() {
+      const gen = ++generation;
+      clearTimeout(timer);
+      save.disabled = true;
+      confirmed = null;
+      preview.replaceChildren();
+      const payload = { remaining_budget: parseMoney(remaining.value), gaps: gaps(), rules: rulesUI.read(fields), expected_revision: plan.replan_revision };
+      if (!form.checkValidity() || !payload.remaining_budget || payload.remaining_budget > 1e12 ||
+          count.valueAsNumber !== payload.gaps.length) {
+        notice.textContent = '예산 1원~1조원, 횟수 1~' + count.max + '회, 간격 0.5~50%, 반등 0.1~30%, 상한 0~10%를 확인하세요.';
+        return;
+      }
+      notice.textContent = '변경 전후 계산 중…';
+      timer = setTimeout(async () => {
+        try {
+          const result = await api('POST', '/api/ladder/plans/' + plan.id + '/replan-preview', payload);
+          if (gen !== generation) return;
+          show(result);
+          if (!result.error) confirmed = { payload, result };
+        } catch (e) {
+          if (gen === generation) notice.textContent = e.message;
+        }
+      }, 220);
+    }
+    function reset() {
+      const n = plan.auto_steps;
+      count.max = 20 - n;
+      count.value = maxSteps(plan) - n;
+      const assigned = planAmounts(plan).slice(n).reduce((sum, v) => sum + v, 0);
+      remaining.value = fmt(Math.min(assigned, Math.max(0, plan.budget - plan.invested)));
+      const values = plan.step_gaps ? plan.step_gaps.slice(n - 1) : Array(Number(count.value)).fill(prof(plan).step_pct);
+      gap.value = values.every(v => v === values[0]) ? values[0] : '';
+      const rules = (prof(plan).add_rules || []).slice(n - 1);
+      rulesUI.draw(fields, n + 1, values.length, rules, values);
+      form.querySelector('details').open = !gap.value || rules.some(rule => rule.mode !== 'instant');
+      update();
+    }
+    form.addEventListener('input', e => {
+      if (e.target === remaining) {
+        if (/[^0-9,]/.test(remaining.value)) remaining.value = '';
+        formatMoneyInput(remaining);
+      }
+      if (e.target === count && count.checkValidity()) {
+        rulesUI.resize(fields, plan.auto_steps + 1, count.valueAsNumber, gap.value || gaps().at(-1));
+      }
+      if (e.target === gap) rulesUI.setGap(fields, gap.value);
+      if (e.target.matches('[data-gap]')) gap.value = '';
+      if (fields.contains(e.target)) rulesUI.sync(fields);
+      update();
+    });
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!confirmed || state.busy) return;
+      const {payload, result} = confirmed;
+      const {before, after} = result;
+      const next = after.rows[0];
+      const mode = state.data.account_mode === 'real' ? '실전' : '모의';
+      const text = `[${mode}] ${plan.name} 남은 차수를 변경할까요?\n` +
+        `남은 예산 ${fmt(before.remaining_budget)} → ${fmt(after.remaining_budget)}원\n` +
+        `총 계획 ${fmt(before.budget)} → ${fmt(after.budget)}원 · 남은 ${after.rows.length}회\n` +
+        `다음 ${next.step}차 ${rulesUI.label(next.rule)} · 기준가 ${fmt(next.price)}원 × ${fmt(next.qty)}주 예상\n` +
+        (next.cap ? `지정가 FOK · 상한 ${fmt(next.cap)}원\n` : '') +
+        (plan.add_watch ? '저장하면 기존 확인 대기 기록을 초기화합니다.\n' : '') +
+        (notice.textContent ? notice.textContent + '\n' : '') +
+        (plan.price && plan.price <= next.price ? '화면 가격이 변경 후 기준가에 도달했습니다.\n' : '') +
+        '기존 보류·차단은 유지합니다. 저장 시 주문은 없지만 다음 감시부터 변경된 조건을 사용합니다.';
+      if (!confirm(text)) return;
+      dialog.inert = true;
+      try {
+        let failure = '';
+        const r = await run(async () => {
+          try { return await api('PUT', '/api/ladder/plans/' + plan.id + '/replan', payload); }
+          catch (err) { failure = err.message; throw err; }
+        }, '남은 차수를 변경했습니다.');
+        if (r) dialog.close();
+        else {
+          notice.textContent = failure || '변경을 확인할 수 없습니다. 창을 닫고 새로고침하세요.';
+          confirmed = null;
+          save.disabled = true;
+        }
+      } finally {
+        dialog.inert = false;
+      }
+    });
+    document.getElementById('replanReset').onclick = reset;
+    document.getElementById('replanClose').onclick = () => dialog.close();
+    dialog.addEventListener('cancel', e => { if (dialog.inert) e.preventDefault(); });
+    dialog.addEventListener('close', () => { clearTimeout(timer); generation++; confirmed = null; });
+    document.getElementById('detailBody').addEventListener('click', e => {
+      if (!e.target.closest('[data-replan]')) return;
+      plan = plans().find(p => p.id === state.selectedId);
+      if (!plan || !plan.replan_revision) return;
+      document.getElementById('replanTitle').textContent = plan.name + ' · 남은 차수 재설계';
+      document.getElementById('replanBasis').textContent = `${plan.auto_steps}차 체결 · 보유 ${fmt(plan.hold)}주 · 평단 ${fmt(plan.avg)}원 · ${allocText(plan)} · 누적 매수 ${fmt(plan.invested)}원`;
+      reset();
+      dialog.showModal();
+      dialog.scrollTop = 0;
+    });
   }
 
   async function runPreview() {
@@ -1154,6 +1505,7 @@
         daily_lookback: parseInt(v('lookback'), 10) || 120,
         daily_low_count: parseInt(v('lowCount'), 10) || 3,
         step_pct: Number(v('step')) || 5,
+        add_rules: rulesUI.read(newRules),
         max_steps: Math.min(20, Math.max(1, parseInt(v('maxSteps'), 10) || 10)),
         alloc_mode: normalizeAllocMode(v('alloc')),
         alloc_ratio: Math.min(3, Math.max(1.05, Math.round((Number(v('allocRatio')) || 1.2) * 100) / 100)),
@@ -1243,7 +1595,7 @@
           : (state.editingId ? '수동 진입 — 저장 후 [1차 수동 매수]로 매수' : '등록 즉시 시장가 1차 매수 (정규장)'));
     syncEntryPriceHint();
     tbody.innerHTML = rows.map((r) =>
-      '<tr><td>' + r.step + '차</td><td class="r">' + fmt(r.price) + '</td><td class="r">' + (r.step === 1 ? '—' : fmtPct(r.fromFirst)) +
+      '<tr><td>' + r.step + '차' + (r.step > 1 ? ' · ' + rulesUI.label(pr.add_rules[r.step - 2]) : '') + '</td><td class="r">' + fmt(r.price) + '</td><td class="r">' + (r.step === 1 ? '—' : fmtPct(r.fromFirst)) +
       '</td><td class="r">' + fmt(r.qty) + '</td><td class="r">' + fmt(r.amount) + '</td><td class="r">' + fmt(r.cumAmt) + '</td><td class="r">' + fmt(r.avgAfter) +
       '</td><td class="r ' + cls(r.fromAvg) + '">' + (r.step === 1 ? '—' : fmtPct(r.fromAvg)) +
       '</td><td class="r">' + fmt(r.avgAfter * (1 + pr.tp_arm_pct / 100)) + '</td></tr>'
@@ -1408,12 +1760,16 @@
     f.elements.lowCount.value = pr.daily_low_count != null ? pr.daily_low_count : 3;
     f.elements.step.value = pr.step_pct != null ? pr.step_pct : 5;
     f.elements.maxSteps.value = pr.max_steps != null ? pr.max_steps : 10;
+    rulesUI.draw(newRules, 2, Number(f.elements.maxSteps.value) - 1, pr.add_rules || []);
+    newRules.parentElement.open = (pr.add_rules || []).some(rule => rule.mode !== 'instant');
     f.elements.arm.value = pr.tp_arm_pct != null ? pr.tp_arm_pct : 15;
   }
 
   function resetForm() {
     const f = document.getElementById('newPlanForm');
     f.reset();
+    rulesUI.draw(newRules, 2, Number(f.elements.maxSteps.value) - 1);
+    newRules.parentElement.open = false;
     formatMoneyInput(f.elements.budget);
     state.quote = null;
     state.editingId = null;
@@ -1454,6 +1810,10 @@
     e.preventDefault();
     const editingId = state.editingId;
     const o = readForm();
+    if (o.profile.add_rules.length !== o.profile.max_steps - 1 || newRules.querySelector(':invalid')) {
+      newRules.parentElement.open = true;
+      return toast('차수와 확인 매수 조건을 확인하세요. 반등 0.1~30%, 상한 0~10%', 'err');
+    }
     if (!/^\d{6}$/.test(o.code)) return toast('종목코드 6자리를 입력하세요', 'err');
     if (o.budget <= 0) return toast('총 투자금을 입력하세요', 'err');
     if (o.profile.entry_mode === 'price' && !(o.profile.entry_price > 0)) return toast('매수 목표가를 입력하세요', 'err');
@@ -1502,6 +1862,7 @@
   }
 
   function bind() {
+    bindReplan();
     window.addEventListener('resize', () => {
       const isMobile = window.innerWidth <= 600;
       if (isMobile === state.analysisMemoMobile) return;
@@ -1558,11 +1919,56 @@
       if (status) status.textContent = input.value === savedMemo ? '메모는 이 종목에 저장됩니다.' : '수정된 내용이 있습니다.';
       if (count) count.textContent = input.value.length.toLocaleString('ko-KR') + ' / 5,000';
     });
+    const cashPanel = document.getElementById('cashCheck');
+    const memoFloat = document.getElementById('analysisMemoFloat');
+    const cashVisibility = new IntersectionObserver(([entry]) => {
+      memoFloat.classList.toggle('ld-cash-overlap', cashPanel.open && entry.isIntersecting);
+    });
+    cashPanel.addEventListener('toggle', () => {
+      if (cashPanel.open) cashVisibility.observe(cashPanel);
+      else {
+        cashVisibility.disconnect();
+        memoFloat.classList.remove('ld-cash-overlap');
+      }
+      cashView.excluded.clear();
+      loadCash();
+    });
+    document.getElementById('cashRefresh').addEventListener('click', () => {
+      cashView.excluded.clear();
+      loadCash();
+    });
+    document.getElementById('cashDrops').addEventListener('click', e => {
+      const b = e.target.closest('[data-drop]');
+      if (!b || !cashView.data) return;
+      cashView.drop = Number(b.dataset.drop);
+      renderCash();
+      document.querySelector('#cashDrops [aria-pressed="true"]').focus();
+    });
+    document.getElementById('cashResult').addEventListener('change', e => {
+      const id = e.target.dataset.exclude;
+      if (!id || !cashView.data) return;
+      if (e.target.checked) cashView.excluded.add(id);
+      else cashView.excluded.delete(id);
+      renderCashTotal();
+    });
+    document.getElementById('cashResult').addEventListener('click', e => {
+      const b = e.target.closest('[data-detail]');
+      if (!b) return;
+      selectPlan(b.dataset.detail);
+      document.getElementById('detailCard').scrollIntoView({block: 'center'});
+    });
+    document.getElementById('cashAlert').addEventListener('click', () => {
+      const enabled = !state.data.cash_alert_enabled;
+      const account_mode = state.data.account_mode;
+      if (enabled && !confirm((account_mode === 'real' ? '실전' : '모의') +
+        ' 계좌의 장중 −3% 가정 현금 부족 알림을 켤까요?\n자동감시·자동매매 ON일 때 하루 1회, 가용 현금·부족액·종목명이 설정된 텔레그램으로 전송됩니다.')) return;
+      run(() => api('PUT', '/api/ladder/cash-alert', { enabled, account_mode }), '현금 부족 알림 ' + (enabled ? 'ON' : 'OFF'));
+    });
     document.getElementById('btnJudge').addEventListener('click', runPreview);
     document.getElementById('btnRefresh').addEventListener('click', () => load(true));
     document.getElementById('btnWatchToggle').addEventListener('click', () => {
       const on = !(state.data && state.data.enabled);
-      if (on && !confirm('매수사다리 자동 감시를 켭니다. 장중 10분마다 추가매수, 매일 15:05 판정에서 진입·매도 주문이 실제로 나갑니다.')) return;
+      if (on && !confirm('매수사다리 자동 감시를 켭니다. 장중 기본 10분, 확인 대기 중 1분 간격으로 감시합니다. 장중 감시와 매일 15:05 판정에서 조건 충족 시 실제 주문이 나갑니다.')) return;
       run(() => api('POST', '/api/ladder/enabled', { enabled: on }), on ? '자동 감시 ON' : '자동 감시 OFF — 판정·주문 중지');
     });
     document.getElementById('btnNewPlan').addEventListener('click', () => openNew());
@@ -1575,6 +1981,12 @@
       downOnBackdrop = false;
     });
     const form = document.getElementById('newPlanForm');
+    rulesUI.draw(newRules, 2, Number(form.elements.maxSteps.value) - 1);
+    form.elements.maxSteps.addEventListener('input', () => {
+      const input = form.elements.maxSteps;
+      if (input.value && input.validity.valid) rulesUI.resize(newRules, 2, input.valueAsNumber - 1);
+    });
+    newRules.addEventListener('input', () => rulesUI.sync(newRules));
     form.elements.budget.addEventListener('input', () => formatMoneyInput(form.elements.budget));
     form.elements.entryPrice.addEventListener('input', () => {
       formatMoneyInput(form.elements.entryPrice);

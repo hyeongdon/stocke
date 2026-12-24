@@ -111,7 +111,9 @@
     const perShare = avg - stopLossPrice;
     const rate = ((stopLossPrice / avg) - 1) * 100;
     const total = hold > 0 ? ' · 보유 ' + fmt(hold) + '주 전량 기준 약 ' + fmt(perShare * hold) + '원' : '';
-    return '주당 약 ' + fmt(perShare) + '원 손실 (' + rate.toFixed(2) + '%)' + total + ' · 수수료·세금 제외';
+    const warning = window.ladderStopWarning(p, stopLossPrice);
+    return '주당 약 ' + fmt(perShare) + '원 손실 (' + rate.toFixed(2) + '%)' + total + ' · 수수료·세금 제외'
+      + (warning ? ' · ' + warning : '');
   }
   function updateStopLossPreview(p) {
     const preview = $('slStopPreview');

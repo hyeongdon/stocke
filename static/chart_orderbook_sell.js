@@ -351,7 +351,9 @@ class SellPlanner {
       }
       const stopLoss = this.stopLossEstimate(holding);
       const stopLossRateText = stopLoss.rate == null ? '평단 확인 불가' : `평단 대비 -${stopLoss.rate.toFixed(2)}%`;
-      const desc = (stopLossPrice ? `손절가 ${splitFmt(stopLossPrice)}원 · ${stopLossRateText}에서 잔량 전량 매도\n${stopLoss.text}\n` : '')
+      const warning = window.ladderStopWarning(plan, stopLossPrice);
+      const desc = (warning ? `${warning}\n\n` : '')
+        + (stopLossPrice ? `손절가 ${splitFmt(stopLossPrice)}원 · ${stopLossRateText}에서 잔량 전량 매도\n${stopLoss.text}\n` : '')
         + (armPct ? `익절 무장 +${armPct}% (이탈 차수)\n` : '')
         + levels.map((l, i) => `${i + 1}차 ${l.type === 'ma'
           ? `MA${l.ma}${l.offset ? ` ${l.offset > 0 ? '+' : ''}${l.offset}%` : ''}`

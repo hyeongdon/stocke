@@ -372,9 +372,11 @@ class BuyOrderExecutor(WatchingSignalsMixin, BuyValidationMixin, BuyFillMixin):
             debug_tracer.log_checkpoint("3단계: 매수 수량 계산 시작", "BUY_EXECUTOR")
             is_add_buy = bool(meta.get("is_add_buy"))
             qty_detail: Dict = {}
+            # 확인 매수는 현재가보다 지정가가 높아도 현금 한도를 넘지 않게 한다.
+            limit = int(meta.get("ladder_fok_limit") or 0) if meta.get("strategy") == "rsi_ladder" else 0
             quantity, buy_amount = await self._calculate_buy_quantity(
                 signal.stock_code,
-                current_price,
+                max(current_price, limit),
                 change_rate=meta.get("change_rate"),
                 is_add_buy=is_add_buy,
                 strategy_key=meta.get("strategy"),

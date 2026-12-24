@@ -1851,29 +1851,50 @@ def get_trade_flow_theme_map(
         )
         .scalar()
     )
-    rows = (
-        session.query(ThemeTagEdge, ThemeTag)
-        .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
-        .filter(
-            ThemeTagEdge.stock_code.in_(query_codes),
-            ThemeTag.tag_type == "theme",
-            ThemeTagEdge.inclusion_flag.is_(True),
-            ThemeTagEdge.source.in_(THEME_EDGE_SOURCES),
-        )
+    # JOIN 시 SQLite가 바인드 파라미터 플랜에서 전 기간 엣지를 훑어 수십 초 걸리므로
+    # 당일 엣지를 먼저 조회한 뒤 태그명을 id로 따로 가져온다.
+    edge_q = session.query(
+        ThemeTagEdge.stock_code,
+        ThemeTagEdge.tag_id,
+        ThemeTagEdge.rank,
+    ).filter(
+        ThemeTagEdge.stock_code.in_(query_codes),
+        ThemeTagEdge.inclusion_flag.is_(True),
+        ThemeTagEdge.source.in_(THEME_EDGE_SOURCES),
     )
     if latest_biz is not None:
-        rows = rows.filter(ThemeTagEdge.biz_date == latest_biz)
-    rows = rows.order_by(
-        ThemeTagEdge.stock_code.asc(),
-        ThemeTagEdge.rank.asc(),
-        ThemeTag.name_ko.asc(),
-    ).all()
+        edge_q = edge_q.filter(ThemeTagEdge.biz_date == latest_biz)
+    edge_rows = edge_q.all()
+
+    tag_ids = list({tid for _, tid, _ in edge_rows})
+    tag_names: Dict[int, str] = {}
+    for i in range(0, len(tag_ids), 500):
+        for tid, name in (
+            session.query(ThemeTag.id, ThemeTag.name_ko)
+            .filter(ThemeTag.id.in_(tag_ids[i:i + 500]), ThemeTag.tag_type == "theme")
+            .all()
+        ):
+            tag_names[tid] = name
+
+    rows = sorted(
+        (
+            (code, rank, tag_names[tid])
+            for code, tid, rank in edge_rows
+            if tid in tag_names
+        ),
+        key=lambda r: (
+            str(r[0] or ""),
+            r[1] is not None,
+            r[1] if r[1] is not None else 0,
+            str(r[2] or ""),
+        ),
+    )
 
     names_by_code: Dict[str, List[str]] = defaultdict(list)
     seen_by_code: Dict[str, set] = defaultdict(set)
-    for edge, tag in rows:
-        code = _norm_code(edge.stock_code)
-        name = str(tag.name_ko or "").strip()
+    for stock_code, _rank, tag_name in rows:
+        code = _norm_code(stock_code)
+        name = str(tag_name or "").strip()
         key = name.casefold()
         if not name or key in seen_by_code[code]:
             continue

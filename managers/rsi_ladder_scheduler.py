@@ -20,7 +20,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.datetime_kst import now_kst
+from utils.strategy_slots import parse_signal_meta
+from utils.ladder_cash import ALERT_DROP, CASH_DROPS, available_cash, cash_scenario
+from utils.ladder_confirmation import normalize_rules, step_rule
+from utils.ladder_replan import projection, propose, revision
 from utils.rsi_ladder import (
+    LadderStateConflictError,
     OPEN_STATUSES,
     SELL_CONFIRM_SEC,
     STRATEGY_KEY,
@@ -28,6 +33,7 @@ from utils.rsi_ladder import (
     buy_block_of,
     cancel_sell_hold,
     clear_buy_block,
+    confirmation_cap,
     confirm_sell_hold,
     bars_with_today,
     evaluate_add_buy,
@@ -42,16 +48,17 @@ from utils.rsi_ladder import (
     is_no_cash_failure,
     judge_plan,
     is_take_profit,
-    last_fill_price,
     merge_profile,
     moving_averages,
-    next_trigger,
     normalize_sell_ladder,
+    plan_trigger,
     release_sell_hold,
     sell_ladder_rule,
     sell_rule_label,
     set_buy_block,
+    step_budget,
     step_qty,
+    tick_floor,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,6 +70,7 @@ SUMMARY_HM = (15, 40)
 WATCH_START_HM = (9, 0)
 WATCH_END_HM = JUDGE_END_HM
 _WATCH_INTERVAL_SEC = 600
+_CONFIRM_INTERVAL_SEC = 60
 _DAILY_MAX_BARS = 400
 _SNAPSHOT_TTL = 60.0
 _BARS_TTL_SEC = 12 * 3600
@@ -98,18 +106,19 @@ def _parse_iso(s: Any) -> Optional[datetime]:
         return None
 
 
-async def _send_telegram(text: str) -> None:
+async def _send_telegram(text: str) -> bool:
     try:
         from notifications.telegram_notifier import TelegramNotifier
 
         tg = TelegramNotifier()
         if not tg.is_configured():
-            return
-        await asyncio.to_thread(
+            return False
+        return await asyncio.to_thread(
             tg.send_message, text, "HTML", notification_key="rsi_ladder",
         )
     except Exception as e:
         logger.debug(f"[LADDER] 텔레그램 전송 실패: {e}")
+        return False
 
 
 def _log(msg: str, level: str = "info", stock_code: Optional[str] = None) -> None:
@@ -143,6 +152,11 @@ def _require_entry_price(profile: Optional[Dict[str, Any]]) -> None:
     prof = merge_profile(profile or {})
     if prof["entry_mode"] == "price" and prof["entry_price"] <= 0:
         raise LadderError("가격 도달 진입은 매수 목표가를 입력하세요")
+    if prof["add_rules"] is not None:
+        try:
+            profile["add_rules"] = normalize_rules(prof["add_rules"], prof["max_steps"] - 1)
+        except ValueError as exc:
+            raise LadderError(str(exc)) from exc
 
 
 class RsiLadderScheduler:
@@ -153,6 +167,8 @@ class RsiLadderScheduler:
         self._fail_until = 0.0
         self._exec_px_after = 0.0
         self._watch_after = 0.0
+        self._confirm_after = 0.0
+        self._cash_alert_task: Optional[asyncio.Task] = None
         self._snap_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._bar_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._bar_disk_loaded = False
@@ -174,6 +190,10 @@ class RsiLadderScheduler:
 
     async def stop_scheduler(self) -> None:
         self.is_running = False
+        if self._cash_alert_task:
+            self._cash_alert_task.cancel()
+            await asyncio.gather(self._cash_alert_task, return_exceptions=True)
+            self._cash_alert_task = None
         if self._task:
             self._task.cancel()
             try:
@@ -215,11 +235,120 @@ class RsiLadderScheduler:
             await self.run_judge(trigger="15:05")
         if WATCH_START_HM <= _hm(now) < WATCH_END_HM and time.time() >= self._watch_after:
             self._watch_after = time.time() + _WATCH_INTERVAL_SEC
+            self._confirm_after = time.time() + _CONFIRM_INTERVAL_SEC
             await self.run_price_watch()
+            mode = _account_mode()
+            if (self._alert_due(mode, today)
+                    and (not self._cash_alert_task or self._cash_alert_task.done())):
+                self._cash_alert_task = asyncio.create_task(self._check_cash_alert(mode, today))
+        elif WATCH_START_HM <= _hm(now) < WATCH_END_HM and time.time() >= self._confirm_after:
+            self._confirm_after = time.time() + _CONFIRM_INTERVAL_SEC
+            if any(p.get("add_watch") for p in self.my_plans(open_only=True)):
+                await self.run_price_watch(waiting_only=True)
         if SUMMARY_HM <= _hm(now) and store.data.get("last_summary") != today:
             store.data["last_summary"] = today
             store.save()
             await self._send_summary()
+
+    # ───────────────────────── 추가매수 자금 점검 ─────────────────────────
+
+    @staticmethod
+    def _alert_due(mode: str, today: str) -> bool:
+        store = get_ladder_store()
+        pref = store.data.get("cash_alerts", {}).get(mode, {})
+        return bool(store.enabled and pref.get("enabled") and pref.get("sent_date") != today)
+
+    def set_cash_alert(self, enabled: bool, mode: str) -> dict:
+        self._assert_state_consistent()
+        if mode != _account_mode():
+            raise LadderError("계좌 모드가 바뀌었습니다. 새로고침하세요.")
+        store = get_ladder_store()
+        pref = store.data.setdefault("cash_alerts", {}).setdefault(mode, {})
+        pref["enabled"] = enabled
+        store.add_event(None, "CASH_ALERT", f"{mode} 추가매수 현금 부족 알림 {'ON' if enabled else 'OFF'}")
+        return {"enabled": enabled}
+
+    @staticmethod
+    async def _cash_balance(settings) -> Optional[int]:
+        from api.kiwoom_api import kiwoom_api
+        from utils.api_traffic_guard import APIPriority
+
+        try:
+            raw = await kiwoom_api.get_account_balance(priority=APIPriority.LOW, max_wait=3.0)
+            # 만료 캐시 반환 시 API 내부에서 갱신 중이다. 기존 주문용 캐시는 무효화하지 않는다.
+            if raw and raw.get("_stale"):
+                await asyncio.sleep(2)
+                raw = await kiwoom_api.get_account_balance(priority=APIPriority.LOW, max_wait=3.0)
+            return available_cash(raw, settings)
+        except Exception as exc:
+            logger.warning("[LADDER] 현금 점검 잔고 조회 실패: %s", exc)
+            return None
+
+    async def cash_check(self, *, alert: bool = False) -> dict:
+        """주문 경로와 분리. 장중에는 유효한 캐시만, 장외에는 마지막 확정 종가만 쓴다."""
+        from utils.market_hours import daily_bar_settled_date, is_krx_session
+
+        self._assert_state_consistent()
+        mode = _account_mode()
+        settings = _load_settings()
+        cash = await self._cash_balance(settings)
+        if mode != _account_mode():
+            raise LadderError("계좌 모드가 바뀌었습니다. 다시 조회하세요.")
+        now = now_kst()
+        live = is_krx_session(now)
+        settled = None if live else daily_bar_settled_date(now)
+        if not live and not settled and _hm(now) < WATCH_START_HM:
+            settled = daily_bar_settled_date(now.replace(hour=7))
+        plans = self.my_plans(open_only=True)
+        mine, others = self._holdings()
+        prices = {}
+        for p in plans:
+            if p["status"] != "ACTIVE":
+                continue
+            code = p["code"]
+            if live:
+                prices[code] = await self._price(code, allow_fetch=False)
+            elif settled:
+                bars, _ = self._bar_entry(code, now)
+                if bars and bars[-1]["date"] == settled:
+                    prices[code] = int(bars[-1]["close"])
+        if live and not alert:
+            self._schedule_quotes([c for c, px in prices.items() if not px], now, on_demand=True)
+        # 감시 종료 뒤에는 다음 거래일의 1회 한도를 가정한다.
+        after = _hm(now) >= WATCH_END_HM
+        day = now.date() + timedelta(days=int(after))
+        scenarios = [cash_scenario(plans, mine, others, prices, drop, day, cash)
+                     for drop in ((ALERT_DROP,) if alert else CASH_DROPS)]
+        return {"account_mode": mode, "as_of": now.isoformat(timespec="seconds"),
+                "source": "장중 시세" if live else (f"{settled} 종가" if settled else "종가 확정 대기"),
+                "next_day": after, "cash": cash, "scenarios": scenarios,
+                "active": bool(get_ladder_store().enabled and getattr(settings, "is_enabled", False))}
+
+    async def _check_cash_alert(self, mode: str, today: str) -> None:
+        """10분 감시 직후 백그라운드에서 확인. 조회 실패·불완전한 합계는 알리지 않는다."""
+        try:
+            if not any(p["status"] == "ACTIVE" and not p.get("add_buy_paused") for p in self.my_plans()):
+                return
+            data = await self.cash_check(alert=True)
+            scenario = data["scenarios"][0]
+            left = scenario["remaining"]
+            now = now_kst()
+            if (not data["active"] or data["account_mode"] != mode or not self._alert_due(mode, today)
+                    or today != now.date().isoformat() or not WATCH_START_HM <= _hm(now) < WATCH_END_HM
+                    or left is None or left >= 0):
+                return
+            targets = [r["name"] for r in scenario["rows"] if r["amount"]]
+            text = (f"<b>[매수사다리 · 현금 부족 예상]</b>\n"
+                    f"보유 종목 동시 −{ALERT_DROP}% 가정 · 추가매수 {len(targets)}건\n"
+                    f"가용 {_won(data['cash'])}원 · 필요 {_won(scenario['total'])}원\n"
+                    f"예상 부족 {_won(-left)}원 · {html.escape(', '.join(targets[:6]))}\n"
+                    "기존 대기 주문·확인 매수 제외 · 사다리에서 확인하세요.")
+            if await _send_telegram(text):
+                store = get_ladder_store()
+                store.data["cash_alerts"][mode]["sent_date"] = today
+                store.save()
+        except Exception as exc:
+            logger.warning("[LADDER] 현금 알림 확인 실패: %s", exc)
 
     # ───────────────────────── 조회 ─────────────────────────
 
@@ -359,11 +488,13 @@ class RsiLadderScheduler:
         except RuntimeError:
             self._warm_inflight.difference_update(pending)
 
-    def _schedule_quotes(self, codes: List[str], now: datetime) -> None:
+    def _schedule_quotes(self, codes: List[str], now: datetime, *, on_demand: bool = False) -> None:
         """장중 현재가만 뒤에서 갱신. 화면 요청은 캐시·보유 현재가로 바로 그린다."""
         from utils.market_hours import is_krx_session
 
-        if not codes or not is_krx_session(now) or self._quote_on or time.time() < self._quote_after:
+        if not codes or not is_krx_session(now) or self._quote_on:
+            return
+        if time.time() < self._quote_after - (30 if on_demand else 0):
             return
         self._quote_after = time.time() + _QUOTE_REFRESH_SEC
         self._quote_on = True
@@ -460,17 +591,38 @@ class RsiLadderScheduler:
         async with self._lock:
             return await self._run_judge(trigger, dry_run)
 
-    async def run_price_watch(self) -> List[Dict[str, Any]]:
-        """장중 가격 감시 — ACTIVE 추가 매수 트리거와 가격 도달 1차 진입만 현재가로 확인 (일봉·매도 판정 없음)."""
+    def _persist_watch(self, plan: dict, result: dict) -> None:
+        if "add_watch" not in result or plan.get("add_watch") == result["add_watch"]:
+            return
+        store = get_ladder_store()
+        old = plan.get("add_watch")
+        watch = result["add_watch"]
+        if not watch:
+            plan.pop("add_watch", None)
+            store.add_event(plan["id"], "ADD_RESET", "확인 매수 상한 초과 · 기준가 재도달 대기")
+        elif not old:
+            plan["add_watch"] = watch
+            store.add_event(plan["id"], "ADD_WAIT", f"{watch['step']}차 확인 시작 · {watch['note']}")
+        else:
+            plan["add_watch"] = watch
+            store.save()
+        self._snap_cache.pop(plan["id"], None)
+
+    async def run_price_watch(self, *, waiting_only: bool = False) -> List[Dict[str, Any]]:
+        """기본 10분, 기준가 도달 후 확인 대기 중인 종목만 1분. 같은 시세로 매도 우선."""
         self._assert_state_consistent()
         async with self._lock:
-            today = now_kst().date()
+            now = now_kst()
+            today = now.date()
             results: List[Dict[str, Any]] = []
             mine, _ = self._holdings()
             for plan in self.my_plans(open_only=True):
+                if waiting_only and not plan.get("add_watch"):
+                    continue
                 if plan.get("pending_buy") or plan.get("pending_sell"):
                     continue
                 pos = mine.get(plan["code"]) or {}
+                price = None
                 if (pos.get("qty") and plan.get("status") in ("ACTIVE", "FULL", "EXITING")
                         and normalize_sell_ladder(plan.get("sell_ladder"))["enabled"]):
                     price = await self._price(plan["code"])
@@ -511,20 +663,34 @@ class RsiLadderScheduler:
                 )
                 if plan.get("status") != "ACTIVE" and not price_entry:
                     continue
-                price = await self._price(plan["code"])
+                price = price or await self._price(plan["code"])
                 if not price:
                     continue
                 if price_entry:
                     pe = evaluate_price_entry(plan, price=price)
                     add = {"trigger": pe["target"], "buy": pe["buy"]}
                 else:
-                    add = evaluate_add_buy(plan, price=price, today=today)
+                    rule = step_rule(plan, len(auto_fills(plan)) + 1)
+                    bars = []
+                    if rule["mode"] != "instant":
+                        if not pos.get("qty") or plan.get("add_buy_paused") or buy_block_of(plan):
+                            continue
+                        if rule["mode"] != "rebound" and (plan.get("add_watch") or price <= (plan_trigger(plan) or 0)):
+                            try:
+                                bars = await self._bars(plan["code"], now)
+                            except Exception as exc:
+                                logger.warning("[LADDER] %s 확인 일봉 조회 실패: %s", plan["code"], exc)
+                        # 시세 API가 제한 시 반환하는 만료 캐시는 돌파로 인정하지 않는다.
+                        if await self._price(plan["code"], allow_fetch=False) != price:
+                            continue
+                    add = evaluate_add_buy(plan, price=price, today=today, bars=bars)
+                    self._persist_watch(plan, add)
                 row = {"plan_id": plan["id"], "code": plan["code"], "price": price,
-                       "trigger": add["trigger"], "buy": add["buy"]}
+                       "trigger": add["trigger"], "buy": add["buy"], "notes": add.get("notes", [])}
                 if add["buy"]:
                     b = add["buy"]
                     ok, msg = await self._submit_buy(plan, step=b["step"], qty=b["qty"], price=price,
-                                                     reason=f"[장중 감시] {b['reason']}", extra=False)
+                                                     reason=f"[장중 감시] {b['reason']}", extra=False, cap=b.get("cap"))
                     row["buy_result"] = msg
                     self._snap_cache.pop(plan["id"], None)
                 results.append(row)
@@ -551,6 +717,10 @@ class RsiLadderScheduler:
             pos = mine.get(code) or {}
             hold, avg = int(pos.get("qty") or 0), float(pos.get("avg") or 0)
             res = judge_plan(plan, price=price, bars=bars, weekly_bars=weekly, hold=hold, avg=avg, today=today)
+            if "add_watch" in res and (not hold or not _live or await self._price(code, allow_fetch=False) != price):
+                res.pop("add_watch")
+                res["buy"] = None
+                res["notes"] = ["확인 매수 대기 · 보유 또는 실시간 시세 확인 필요"]
             row = {
                 "plan_id": plan["id"], "code": code, "name": plan.get("name"), "price": price,
                 "buy": res["buy"], "sells": res["sells"], "trigger": res["trigger"], "notes": res["notes"],
@@ -559,6 +729,7 @@ class RsiLadderScheduler:
             results.append(row)
             if dry_run:
                 continue
+            self._persist_watch(plan, res)
             plan["last_judge"] = {
                 "at": now.isoformat(timespec="seconds"), "price": price, "trigger": res["trigger"],
                 "entry": res["entry"], "ma": res["ma"],
@@ -585,7 +756,7 @@ class RsiLadderScheduler:
             elif res["buy"]:
                 b = res["buy"]
                 ok, msg = await self._submit_buy(plan, step=b["step"], qty=b["qty"], price=price,
-                                                 reason=b["reason"], extra=False)
+                                                 reason=b["reason"], extra=False, cap=b.get("cap"))
                 row["buy_result"] = msg
         if not dry_run:
             store.data["last_judge"] = {"date": today.isoformat(), "at": now.isoformat(timespec="seconds"),
@@ -597,7 +768,7 @@ class RsiLadderScheduler:
     # ───────────────────────── 매수 · 매도 ─────────────────────────
 
     async def _submit_buy(self, plan: Dict[str, Any], *, step: int, qty: int, price: int, reason: str,
-                          extra: bool) -> Tuple[bool, str]:
+                          extra: bool, cap: Optional[int] = None) -> Tuple[bool, str]:
         from managers.auto_trade_scanner import AUTO_TRADE_CONDITION_ID
         from managers.signal_manager import SignalType, signal_manager
 
@@ -611,12 +782,15 @@ class RsiLadderScheduler:
             fail = "자동매매 OFF — 주문 불가"
         elif not store.enabled:
             fail = "매수사다리 자동 감시 OFF — 주문 불가"
-        elif block and not extra:
+        elif block and (not extra or block["kind"] == "check_fill"):
             fail = f"매수 차단({block.get('kind')}): {block.get('reason') or '자동매수 중지'}"
         elif code in others:
             fail = f"다른 전략({others[code]})이 보유 중 — 매수사다리 주문 불가"
         elif plan.get("pending_buy"):
             fail = "이전 매수 체결 대기 중"
+        elif cap is not None and (price > cap or code not in mine or plan.get("pending_sell")
+                                  or plan.get("status") != "ACTIVE" or plan.get("add_buy_paused")):
+            fail = "확인 매수 상한 또는 보유 상태 변경"
         elif qty <= 0:
             fail = "수량 0"
         if fail:
@@ -641,6 +815,10 @@ class RsiLadderScheduler:
             "reason": reason,
             "order_ready": True,
         }
+        if cap is not None:
+            meta["ladder_fok_limit"] = min(cap, tick_floor(step_budget(plan, step) // qty))
+            meta["ladder_confirm_date"] = now_kst().date().isoformat()
+            meta["ladder_confirm_utc"] = _utc_naive().isoformat()
         ok, msg = await signal_manager.create_signal_detail(
             condition_id=AUTO_TRADE_CONDITION_ID,
             stock_code=code,
@@ -653,11 +831,15 @@ class RsiLadderScheduler:
             store.add_event(plan["id"], "BUY_FAIL", f"{label} 매수 신호 실패: {msg}")
             _log(f"매수사다리 {name} {label} 신호 실패: {msg}", "warn", stock_code=code)
             return False, msg
+        plan.pop("add_watch", None)
         plan["pending_buy"] = {
             "step": int(step), "qty": int(qty), "price": int(price), "extra": bool(extra),
             "created_utc": _utc_naive().isoformat(), "created_at": now_kst().isoformat(timespec="seconds"),
             "reason": reason,
         }
+        if cap is not None:
+            plan["pending_buy"]["fok_limit"] = meta["ladder_fok_limit"]
+            plan["pending_buy"]["created_utc"] = meta["ladder_confirm_utc"]
         plan["last_buy_date"] = now_kst().date().isoformat()
         store.add_event(plan["id"], "BUY_SIGNAL", f"{label} 매수 신호 {qty}주 @ {_won(price)} — {reason}")
         _log(f"매수사다리 {name} {label} 매수 신호 {qty}주 @ {_won(price)}", stock_code=code)
@@ -678,6 +860,7 @@ class RsiLadderScheduler:
         if grace:
             pending["execute_at"] = (now + timedelta(seconds=SELL_CONFIRM_SEC)).isoformat(timespec="seconds")
             pending["status_before"] = status_before
+        plan.pop("add_watch", None)
         plan["pending_sell"] = pending
         labels = " + ".join(sell_rule_label(r) for r in rules)
         if grace:
@@ -896,25 +1079,38 @@ class RsiLadderScheduler:
                 if pb:
                     created = _parse_iso(pb.get("created_utc")) or _utc_naive()
                     used = {f.get("fill_id") for f in plan.get("fills") or []}
-                    fill = (
+                    since = created if pb.get("fok_limit") else created - timedelta(seconds=5)
+                    candidates = (
                         db.query(PositionBuyFill)
                         .filter(PositionBuyFill.stock_code == code,
-                                PositionBuyFill.filled_at >= created - timedelta(seconds=5))
+                                PositionBuyFill.filled_at >= since)
                         .order_by(PositionBuyFill.id.asc())
                         .all()
                     )
-                    fill = next((f for f in fill if f.id not in used), None)
+                    candidates = [f for f in candidates if f.id not in used]
+                    sig = None
+                    if pb.get("fok_limit") or not candidates:
+                        signal_date = date.fromisoformat(pb["created_at"][:10]) if pb.get("fok_limit") else now_kst().date()
+                        sig = (
+                            db.query(PendingBuySignal)
+                            .filter(PendingBuySignal.stock_code == code,
+                                    PendingBuySignal.detected_date == signal_date)
+                            .order_by(PendingBuySignal.id.desc()).first()
+                        )
+                    if pb.get("fok_limit"):
+                        # 같은 종목의 다른 전략/차수 체결을 이 주문으로 인식하지 않는다.
+                        meta = parse_signal_meta(sig)
+                        if (meta.get("ladder_plan_id") != plan["id"]
+                                or meta.get("ladder_confirm_utc") != pb["created_utc"]):
+                            sig = None
+                        candidates = [f for f in candidates if sig and f.signal_id == sig.id and f.order_id
+                                      and f.fill_type == "ADD" and 0 < f.quantity <= pb["qty"]
+                                      and 0 < f.price <= pb["fok_limit"]]
+                    fill = next(iter(candidates), None)
                     if fill is not None:
                         self._apply_fill(plan, pb, fill, notes)
                         changed = True
                     else:
-                        sig = (
-                            db.query(PendingBuySignal)
-                            .filter(PendingBuySignal.stock_code == code,
-                                    PendingBuySignal.detected_date == now_kst().date())
-                            .order_by(PendingBuySignal.id.desc())
-                            .first()
-                        )
                         age_min = (_utc_naive() - created).total_seconds() / 60.0
                         if sig is not None and sig.status in _FAILED_SIGNAL and age_min > 0.3:
                             reason = sig.failure_reason or sig.status
@@ -941,6 +1137,8 @@ class RsiLadderScheduler:
                                         f"{html.escape(str(reason))}\n"
                                         f"예수금 확보 후 [매수차단 해제] 또는 재개하세요."
                                     ))
+                            elif pb.get("fok_limit"):
+                                self._block_unconfirmed(plan, pb, reason)
                             else:
                                 # 일시 실패만 당일 재시도 허용
                                 if not pb.get("extra"):
@@ -954,6 +1152,8 @@ class RsiLadderScheduler:
                             changed = True
                         elif age_min > _BUY_PENDING_TIMEOUT_MIN:
                             plan["pending_buy"] = None
+                            if pb.get("fok_limit"):
+                                self._block_unconfirmed(plan, pb, "확인 매수 체결 조회 시간 초과")
                             store.add_event(plan["id"], "BUY_FAIL", f"{pb.get('step')}차 매수 체결 확인 시간 초과",
                                             save=False)
                             changed = True
@@ -1008,6 +1208,14 @@ class RsiLadderScheduler:
             _log(f"매수사다리 {n}")
         return mine
 
+    @staticmethod
+    def _block_unconfirmed(plan: dict, pending: dict, reason: str) -> None:
+        message = f"확인 매수 결과 점검 필요 · {reason}"
+        set_buy_block(plan, kind="check_fill", reason=message, step=pending.get("step"))
+        get_ladder_store().add_event(plan["id"], "BUY_BLOCK", message, save=False)
+        asyncio.create_task(_send_telegram(
+            f"<b>[매수사다리 · 자동매수 차단]</b> {html.escape(plan['code'])} {html.escape(message)}"))
+
     def _apply_fill(self, plan: Dict[str, Any], pb: Dict[str, Any], fill, notes: List[str]) -> None:
         store = get_ladder_store()
         prof = merge_profile(plan.get("profile"))
@@ -1015,9 +1223,10 @@ class RsiLadderScheduler:
         step = 0 if extra else len(auto_fills(plan)) + 1
         plan.setdefault("fills", []).append({
             "step": step, "price": int(fill.price), "qty": int(fill.quantity), "fill_id": int(fill.id),
-            "order_id": str(fill.order_id or ""), "exec_px": False,
+            "order_id": str(fill.order_id or ""), "exec_px": bool(pb.get("fok_limit")),
             "at": now_kst().isoformat(timespec="seconds"), "extra": extra,
         })
+        plan.pop("add_watch", None)
         plan["pending_buy"] = None
         clear_buy_block(plan)
         label = "수동 추가" if extra else f"{step}차"
@@ -1159,17 +1368,16 @@ class RsiLadderScheduler:
             raise LadderError("매수가 시작되어 수정할 수 없습니다")
         if plan.get("status") != "RSI_WAIT":
             raise LadderError("진입 대기일 때만 수정할 수 있습니다")
+        if profile:
+            merged = {**(plan.get("profile") or {}), **profile}
+            _require_entry_price(merged)
+            plan["profile"] = merge_profile(merged)
         if name is not None and str(name).strip():
             plan["name"] = str(name).strip()
         if budget is not None and int(budget) > 0:
             plan["budget"] = int(budget)
         if memo is not None:
             plan["memo"] = memo
-        if profile:
-            merged = dict(plan.get("profile") or {})
-            merged.update(profile)
-            _require_entry_price(merged)
-            plan["profile"] = merge_profile(merged)
         store.add_event(plan_id, "UPDATE", "설정 변경")
         self._snap_cache.pop(plan_id, None)
         return plan
@@ -1209,11 +1417,78 @@ class RsiLadderScheduler:
         self._snap_cache.pop(plan_id, None)
         return plan
 
+    async def replan(self, plan_id: str, *, remaining_budget: int, gaps: List[float],
+                     expected_revision: str, rules: Optional[List[dict]] = None, apply: bool = False) -> dict:
+        """확인한 보유·체결 기준이 그대로일 때에만 장중 감시와 직렬화해 적용한다."""
+        async with self._lock:
+            self._assert_state_consistent()
+            plan = self._get_plan(plan_id)
+            if plan.get("pending_buy") or plan.get("pending_sell"):
+                raise LadderError("매수·매도 대기 중에는 변경할 수 없습니다.")
+            if plan["status"] != "ACTIVE" or len(auto_fills(plan)) >= merge_profile(plan.get("profile"))["max_steps"]:
+                raise LadderError("남은 차수가 있는 감시 중인 계획만 변경할 수 있습니다.")
+            mine, others = self._holdings()
+            pos = mine.get(plan["code"]) or {}
+            if plan["code"] in others or not pos.get("qty") or not pos.get("avg"):
+                raise LadderError("사다리 보유 수량과 평단을 확인할 수 없습니다.")
+            if revision(plan, pos) != expected_revision:
+                raise LadderError("체결·보유 또는 계획이 변경되었습니다. 창을 닫고 새로고침하세요.")
+            try:
+                changes = propose(plan, remaining_budget, gaps, rules)
+            except ValueError as exc:
+                raise LadderError(str(exc)) from exc
+            before = projection(plan, pos)
+            after = projection({**plan, **changes}, pos)
+            zero = next((r for r in after["rows"] if not r["qty"]), None)
+            error = ""
+            if zero:
+                error = f"{zero['step']}차 예상 수량이 0주입니다. 예산이나 간격을 조정하세요."
+            elif before["rows"] == after["rows"]:
+                error = "변경된 차수 설정이 없습니다."
+            if not apply:
+                return {"before": before, "after": after, "error": error}
+            if error:
+                raise LadderError(error)
+
+            store = get_ladder_store()
+            original = dict(plan)
+            events = list(store.data.get("events", []))
+            plan.update(changes)
+            plan.pop("add_watch", None)
+            def summary(result):
+                return f"{len(result['rows'])}회 {_won(result['remaining_budget'])}원 · 다음 {_won(result['rows'][0]['price'])}원"
+
+            try:
+                store.add_event(plan_id, "REPLAN", f"남은 차수 변경: {summary(before)} → {summary(after)}")
+            except (OSError, LadderStateConflictError) as exc:
+                plan.clear()
+                plan.update(original)
+                if store.get(plan_id) is plan:
+                    store.data["events"] = events
+                raise LadderError("계획을 저장하지 못했습니다. 상태를 다시 확인하세요.") from exc
+            self._snap_cache.pop(plan_id, None)
+            return {"plan_id": plan_id, "after": after}
+
+    async def set_add_buy_paused(self, plan_id: str, paused: bool) -> dict:
+        # 이미 진행 중인 감시/신호 생성이 끝난 뒤 적용. 주문 취소나 기존 차단 해제는 하지 않는다.
+        async with self._lock:
+            self._assert_state_consistent()
+            plan = self._get_plan(plan_id)
+            if plan["status"] != "ACTIVE":
+                raise LadderError("감시 중인 보유 계획에서만 추가매수 보류를 변경할 수 있습니다.")
+            if bool(plan.get("add_buy_paused")) != paused:
+                plan["add_buy_paused"] = paused
+                plan.pop("add_watch", None)
+                get_ladder_store().add_event(plan_id, "ADD_BUY_PAUSE" if paused else "ADD_BUY_RESUME",
+                                             "자동 추가매수 보류 · 매도 판정 유지" if paused else "자동 추가매수 보류 해제")
+            return {"paused": paused, "pending_buy": bool(plan.get("pending_buy"))}
+
     def pause(self, plan_id: str) -> Dict[str, Any]:
         plan = self._get_plan(plan_id)
         if plan["status"] in ("PAUSED", "DONE"):
             return plan
         plan["paused_from"] = plan["status"]
+        plan.pop("add_watch", None)
         plan["status"] = "PAUSED"
         get_ladder_store().add_event(plan_id, "PAUSE", "일시정지")
         return plan
@@ -1225,7 +1500,7 @@ class RsiLadderScheduler:
         prev = plan.get("paused_from") or ("ACTIVE" if plan.get("fills") else "RSI_WAIT")
         plan["status"] = prev
         plan["paused_from"] = None
-        if clear_buy_block(plan):
+        if (buy_block_of(plan) or {}).get("kind") != "check_fill" and clear_buy_block(plan):
             get_ladder_store().add_event(plan_id, "BUY_UNBLOCK", "재개 시 매수 차단 해제", save=False)
         get_ladder_store().add_event(plan_id, "RESUME", f"재개 → {prev}")
         return plan
@@ -1266,6 +1541,8 @@ class RsiLadderScheduler:
         plan = self._get_plan(plan_id)
         if plan["status"] in ("DONE", "PAUSED", "EXITING"):
             raise LadderError(f"{plan['status']} 상태에서는 매수할 수 없습니다")
+        if (buy_block_of(plan) or {}).get("kind") == "check_fill":
+            raise LadderError("증권사 체결 내역과 보유 수량을 대조한 후 매수차단을 해제하세요.")
         if not is_krx_session():
             raise LadderError("정규장(09:00~15:20)에만 수동 매수할 수 있습니다")
         # 수동 매수는 차단을 풀고 한 번 시도 (실패 시 reconcile이 다시 막음)
@@ -1273,16 +1550,19 @@ class RsiLadderScheduler:
             plan["last_buy_date"] = None
             get_ladder_store().add_event(plan_id, "BUY_UNBLOCK", "수동 매수 전 매수 차단 해제", save=False)
             get_ladder_store().save()
+        schedule = plan.get("step_budgets")
         price = await self._price(plan["code"])
         if not price:
             raise LadderError("현재가 조회 실패")
-        n_auto = len(auto_fills(plan))
-        max_steps = int(merge_profile(plan.get("profile"))["max_steps"])
-        extra = n_auto >= max_steps
-        qty = step_qty(plan, price, step=0 if extra else n_auto + 1)
-        step = 0 if extra else n_auto + 1
-        reason = "수동 추가 매수 (사다리 소진 후)" if extra else f"{step}차 수동 매수"
         async with self._lock:
+            if self._get_plan(plan_id) is not plan or schedule != plan.get("step_budgets"):
+                raise LadderError("매수 계획이 변경되었습니다. 다시 확인하세요.")
+            n_auto = len(auto_fills(plan))
+            max_steps = int(merge_profile(plan.get("profile"))["max_steps"])
+            extra = n_auto >= max_steps
+            step = 0 if extra else n_auto + 1
+            qty = step_qty(plan, price, step=step)
+            reason = "수동 추가 매수 (사다리 소진 후)" if extra else f"{step}차 수동 매수"
             ok, msg = await self._submit_buy(plan, step=step, qty=qty, price=price, reason=reason, extra=extra)
         if not ok:
             raise LadderError(msg)
@@ -1340,9 +1620,10 @@ class RsiLadderScheduler:
             price = held_px
         else:
             price = int(market.get("price") or 0) or held_px
-        prof = merge_profile(plan.get("profile"))
-        lp = last_fill_price(plan)
-        trig = next_trigger(lp, prof["step_pct"]) if lp else None
+        trig = plan_trigger(plan)
+        next_rule = step_rule(plan, len(auto_fills(plan)) + 1)
+        editable = (plan.get("status") == "ACTIVE" and trig and hold > 0 and avg > 0
+                    and not plan.get("pending_buy") and not plan.get("pending_sell"))
         exit_preview = None
         if hold > 0 and avg > 0 and price and market.get("ma"):
             ex = evaluate_exit(plan, price=float(price), avg=float(avg), hold=hold, ma=market["ma"])
@@ -1357,7 +1638,10 @@ class RsiLadderScheduler:
             "eval_amount": hold * int(price or 0),
             "invested": invested,
             "auto_steps": len(auto_fills(plan)),
+            "replan_revision": revision(plan, pos) if editable else None,
             "next_trigger": trig if plan.get("status") == "ACTIVE" else None,
+            "next_rule": next_rule,
+            "next_cap": confirmation_cap(trig, next_rule) if trig and "cap_pct" in next_rule else None,
             "next_qty": step_qty(plan, trig, step=len(auto_fills(plan)) + 1) if trig else None,
             "market": market,
             "exit_preview": exit_preview,
@@ -1430,6 +1714,7 @@ class RsiLadderScheduler:
         warming = bool(missing or stale or self._warm_inflight)
         return {
             "enabled": store.enabled,
+            "cash_alert_enabled": bool(store.data.get("cash_alerts", {}).get(_account_mode(), {}).get("enabled")),
             "auto_trade_on": bool(getattr(settings, "is_enabled", False)) if settings else False,
             "account_mode": _account_mode(),
             "now": now.isoformat(timespec="seconds"),
