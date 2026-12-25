@@ -365,7 +365,7 @@
       evalAmt += p.eval_amount || 0;
       if (p.pending_sell || p.pending_buy || p.status === 'PAUSED') return;
       if (p.exit_preview && p.exit_preview.sells && p.exit_preview.sells.length) { sellFire++; return; }
-      if (buyBlock(p)) return;
+      if (buyBlock(p) || collapsed(p)) return;
       if (!conditional(p) && !p.add_buy_paused && p.last_buy_date !== state.data.now.slice(0, 10) &&
           p.next_trigger && p.price && p.price <= p.next_trigger && planAmounts(p)[p.auto_steps] >= p.price) buyNear++;
       if (p.status === 'RSI_WAIT' && p.price && planAmounts(p)[0] >= p.price) {
@@ -380,7 +380,7 @@
       { k: '사다리', v: live.length + '개', s: ['ACTIVE', 'RSI_WAIT', 'EXITING', 'FULL'].map((st) => STATUS_LABEL[st] + ' ' + live.filter((p) => p.status === st).length).join(' · ') },
       { k: '보유 원가 / 계획', v: fmt(cost / 10000) + '만', s: '계획 ' + fmt(budget / 10000) + '만 (' + (budget ? ((cost / budget) * 100).toFixed(0) : 0) + '%)' },
       { k: '평가손익', v: '<span class="' + cls(pnl) + '">' + (pnl > 0 ? '+' : '') + fmt(pnl / 10000) + '만</span>', s: '<span class="' + cls(pnlPct) + '">' + fmtPct(pnlPct) + '</span> (보유분)' },
-      { k: '예수금 부족', v: cashBlocked ? ('<span class="down">' + cashBlocked + '개</span>') : '0개', s: '추가매수 보류 ' + live.filter(p => p.add_buy_paused).length + '개 · 상세에서 변경' },
+      { k: '예수금 부족', v: cashBlocked ? ('<span class="down">' + cashBlocked + '개</span>') : '0개', s: '추가매수 보류 ' + live.filter(p => p.add_buy_paused).length + '개 · 추세 붕괴 ' + live.filter(collapsed).length + '개' },
       { k: '지금 판정하면', v: '<span class="' + (buyNear ? 'ld-near' : '') + '">매수 ' + (buyNear + entryOk) + '</span> · <span class="' + (sellFire ? 'up' : '') + '">매도 ' + sellFire + '</span>', s: '확인 대기 ' + live.filter(p => p.add_watch).length + '개 · 조건부 매수는 제외' },
     ];
     document.getElementById('summaryCards').innerHTML = cards
@@ -506,6 +506,11 @@
     return (b && b.kind) ? b : null;
   }
 
+  function collapsed(p) {
+    const c = p && p.trend_collapse;
+    return !!(c && c.hits && c.hits.length);
+  }
+
   function pendingTag(p) {
     const block = buyBlock(p);
     if (block) {
@@ -513,6 +518,7 @@
       const label = block.kind === 'no_cash' ? '예수금부족' : '매수차단';
       return ' <span class="ld-chip block" title="' + esc(why) + '"> ' + label + '</span>';
     }
+    if (collapsed(p)) return ' <span class="ld-chip block" title="' + esc((p.trend_collapse.hits || []).join(' · ')) + '">추세붕괴</span>';
     if (p.pending_buy) return ' <span class="ld-chip ready" title="매수 신호 체결 대기">매수대기</span>';
     if (p.pending_sell && p.pending_sell.status === 'HOLD') return ' <span class="ld-chip ready" title="3분 안에 취소하지 않으면 익절">익절 확인</span>';
     if (p.pending_sell && ['QUEUED', 'SENT'].includes(p.pending_sell.status)) return ' <span class="ld-chip fire" title="매도 주문 대기">매도대기</span>';
@@ -539,6 +545,9 @@
     } else if (p.status === 'ACTIVE' && p.add_buy_paused) {
       nextCell = '<span class="ld-chip block">추가매수 보류</span>';
       distCell = '<span class="hint">매도 유지</span>';
+    } else if (p.status === 'ACTIVE' && collapsed(p)) {
+      nextCell = '<span class="ld-chip block">추세 붕괴</span>';
+      distCell = '<span class="hint">추가매수 보류 · 매도 유지</span>';
     } else if (p.status === 'ACTIVE' && buyBlock(p)) {
       const b = buyBlock(p);
       nextCell = b.kind === 'no_cash'
@@ -916,7 +925,9 @@
       { k: '실현손익', v: (p.sells || []).length ? '<span class="' + cls(realized) + '">' + (realized > 0 ? '+' : '') + fmt(realized) + '</span>' : '—' },
       { k: '5 / 10일선', v: fmt(m.ma5) + ' / ' + fmt(m.ma10) },
       { k: '20 / 60일선', v: fmt(m.ma20) + ' / ' + fmt(m.ma60) },
-      { k: '다음 매수가', v: buyBlock(p)
+      { k: '다음 매수가', v: collapsed(p)
+        ? '<span class="down">추세 붕괴 · 추가매수 보류</span>'
+        : buyBlock(p)
         ? '<span class="down">' + (buyBlock(p).kind === 'no_cash' ? '예수금 부족 · 매수 불가' : '매수 차단') + '</span>'
         : (p.next_trigger ? fmt(p.next_trigger) + ' <span class="hint">' + (p.auto_steps + 1) + '차 · ' + fmt(p.next_qty) + '주</span>' : '—') },
       { k: '투입 / 예산', v: fmt(p.invested / 10000) + ' / ' + fmt(p.budget / 10000) + '만' },
@@ -927,6 +938,21 @@
     html += addEffect(p);
     if (p.add_buy_paused && p.status !== 'DONE') {
       html += '<div class="ld-verdict wait">자동 추가매수 보류 중 · 수동 매수와 기존 주문은 별개입니다.</div>';
+    }
+    if (collapsed(p) && p.status !== 'DONE') {
+      const risks = p.trend_collapse.risks || {};
+      const labels = Object.keys(risks);
+      html += '<div class="ld-verdict wait">추세 붕괴 · 자동 추가매수 보류 · 매도 감시 유지'
+        + (p.trend_collapse.at ? ' · ' + esc(String(p.trend_collapse.at).replace('T', ' ').slice(0, 16)) : '')
+        + '</div>';
+      html += '<div class="ld-effect"><div class="ld-effect-head"><span>추세 위험 ' +
+        (p.trend_collapse.hits || []).length + '개 · 2개부터 추가매수 보류</span></div>' +
+        (labels.length
+          ? labels.map((k) => '<div class="ld-effect-line"><span>' + esc(k) + '</span><b class="' +
+            (risks[k] ? 'down' : '') + '">' + (risks[k] == null ? '자료 부족' : risks[k] ? '해당' : '해당 없음') +
+            '</b></div>').join('')
+          : '<div>' + esc((p.trend_collapse.hits || []).join(' · ')) + '</div>') +
+        '</div>';
     }
     const warning = sellLadderOn(p) && window.ladderStopWarning(p, p.sell_ladder.stop_loss_price);
     if (warning) html += '<div class="ld-verdict wait">' + esc(warning) + '</div>';
@@ -954,6 +980,7 @@
       else if (r.state === 'next') {
         if (buyBlock(p)) label = buyBlock(p).kind === 'no_cash' ? '예수금 부족' : '매수 차단';
         else if (p.add_buy_paused) label = '추가매수 보류';
+        else if (collapsed(p)) label = '추세 붕괴 보류';
         else if (p.add_watch) label = '확인 대기';
         else label = p.status === 'ACTIVE' ? '장중 감시' : p.status === 'RSI_WAIT' ? '진입 대기' : '정지';
       }
@@ -1246,7 +1273,9 @@
     const incomplete = r.factors.some(f => f.hit == null);
     const rs = r.relative_pp == null ? '자료 부족' : fmtPct(r.relative_pp, 2) + 'p';
     const line = (name, value) => `<div class="ld-effect-line"><span>${esc(name)}</span><b>${esc(value)}</b></div>`;
-    let html = `<div>${esc(r.date)} 확정 일봉 · ${r.live ? '장중 현재가' : '종가'} ${money(r.price)} · 모의 판정 전용</div>
+    let html = `<div>${esc(r.date)} 확정 일봉 · ${r.live ? '장중 현재가' : '종가'} ${money(r.price)}</div>
+      <div class="hint">기존 전략은 실제 주문 규칙입니다. 추세 붕괴가 켜져 있으면 자동 추가매수가 보류됩니다. 상대강도·ATR·수급 점수·순환매매는 모의 판정입니다.</div>
+      ${r.live_collapse ? '<div class="ld-shadow-warn">현재 계획에 추세 붕괴 보류가 적용되어 있습니다.</div>' : ''}
       <div class="ld-shadow-pair">${verdict('기존 전략', r.original, r.trigger)}
       ${verdict('고도화 전략', r.shadow, r.dynamic_trigger)}</div>
       <section><strong>1단계 · 추가매수 위험 점검</strong>
@@ -1269,7 +1298,7 @@
     } else {
       html += '<div>마지막 체결이 2차 이상 정규 매수이고 잔여 수량이 2주 이상일 때 계산합니다.</div>';
     }
-    return html + '</section><div class="hint">조회 시점의 비교입니다. 주문을 내거나 기존 계획·체결 내역을 변경하지 않습니다.</div>';
+    return html + '</section><div class="hint">조회 시점의 비교입니다. 이 창에서 주문을 내거나 계획·체결 내역을 바꾸지 않습니다.</div>';
   }
 
   let shadowRequest = 0;

@@ -13,7 +13,7 @@ from utils.rsi_ladder import (
 def revision(plan: dict, pos: dict) -> str:
     # 호가·최고수익률 등 시시각각 바뀌는 값은 편집의 기준이 아니다.
     keys = ("id", "account_mode", "status", "budget", "profile", "step_budgets", "step_gaps",
-            "add_buy_paused", "buy_block", "last_buy_date", "sell_ladder", "sell_flags", "sells")
+            "add_buy_paused", "buy_block", "trend_collapse", "last_buy_date", "sell_ladder", "sell_flags", "sells")
     basis = {key: plan.get(key) for key in keys}
     basis["fills"] = [(f.get("fill_id"), f.get("price"), f.get("qty"), f.get("extra"))
                       for f in plan.get("fills") or []]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from statistics import mean
 
+from utils.ladder_collapse import collapse_active, collapse_hits, collapse_risks, flow_window
 from utils.ladder_confirmation import step_rule
 from utils.rsi_ladder import (
     auto_fills, bars_with_today, confirmation_cap, evaluate_add_buy, judge_plan,
@@ -35,23 +36,9 @@ def _gap(bars, price):
 def _signals(bars, history, program_turn, price, live):
     closes = [b["close"] for b in bars]
     volumes = [b.get("volume") or 0 for b in bars]
-    dated = {_day(row["date"]): row for row in history if row.get("date")}
-    recent = [dated.get(_day(b["date"]), {}) for b in bars[-3:]]
-    foreign = [r.get("foreign_net") for r in recent]
-    institution = [r.get("institution_net") for r in recent]
+    foreign, institution = flow_window(bars, history)
     volume_ok = min(volumes[-21:]) > 0
-    last = bars[-1]
-    ma60 = [mean(closes[i-60:i]) for i in range(len(closes)-10, len(closes)+1, 5)]
-    risks = {
-        "60일선 하락 가속": ma60[2] < ma60[1] and ma60[2]-ma60[1] < ma60[1]-ma60[0],
-        "5일 연속 120일선 하회": all(closes[i] < mean(closes[i-119:i+1])
-                                      for i in range(len(closes)-5, len(closes))),
-        "60일 종가 신저가": closes[-1] < min(closes[-60:-1]),
-        "거래량 3배·5% 이상 음봉": (volumes[-1] >= 3 * mean(volumes[-21:-1])
-                                 and last["close"] <= last["open"] * .95) if volume_ok else None,
-        "외국인·기관 3일 연속 순매도": (max(foreign + institution) < 0
-                                   if None not in foreign + institution else None),
-    }
+    risks = collapse_risks(bars, history)
     # 최근 5일과 직전 15일의 종가 저점을 각각 찾고 그 날의 RSI를 비교한다.
     rsi = wilder_rsi_series(closes)
     prev = min(range(-20, -5), key=closes.__getitem__)
@@ -114,6 +101,7 @@ def compare(plan, *, bars, price, today, live, hold, avg, market, points, histor
         "market": market, "relative_pp": rs, "risks": risks, "factors": factors,
         "score": score, "gap_pct": gap, "trigger": trigger, "dynamic_trigger": dynamic,
         "rotation": rotation,
+        "live_collapse": collapse_active(plan),
     }
     if plan.get("pending_sell") or plan.get("pending_buy"):
         original = _decision("hold", "기존 주문 체결 대기")
@@ -136,7 +124,7 @@ def compare(plan, *, bars, price, today, live, hold, avg, market, points, histor
             return _decision("hold", "계획의 추가매수 보류·차단 유지")
         if plan.get("last_buy_date") == today.isoformat():
             return _decision("hold", "오늘 이미 매수한 계획")
-        if sum(v is True for v in risks.values()) >= 2:
+        if len(collapse_hits(risks)) >= 2:
             return _decision("hold", "추세 붕괴 신호 2개 이상")
         if rs is None:
             return _decision("hold", "시장 또는 동일 거래일 지수 데이터 부족")

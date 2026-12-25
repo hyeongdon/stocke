@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from utils.ladder_collapse import collapse_hits
 from utils.ladder_shadow import compare
 
 
@@ -74,12 +75,20 @@ def test_weak_or_misaligned_market_blocks_only_shadow():
     assert r["relative_pp"] is None and r["shadow"]["action"] == "hold"
 
 
+def test_live_collapse_hold_is_visible_on_original_plan():
+    args = sample()
+    args["price"] = 9400
+    args["plan"]["trend_collapse"] = {"hits": ["60일 종가 신저가", "60일선 하락 가속"]}
+    r = compare(**args)
+    assert r["original"]["action"] == "hold" and "추세 붕괴" in r["original"]["reason"]
+
+
 def test_collapse_stops_add_but_not_exit():
     args = sample()
     args["price"] = 9100
     args["bars"][-1].update(open=9900, high=9900, low=9000, close=9100, volume=3000)
     r = compare(**args)
-    assert sum(r["risks"].values()) >= 2 and "추세 붕괴" in r["shadow"]["reason"]
+    assert len(collapse_hits(r["risks"])) >= 2 and "추세 붕괴" in r["shadow"]["reason"]
     args["plan"]["armed"] = True
     r = compare(**args)
     assert r["original"] == r["shadow"] and r["shadow"]["action"] == "sell"

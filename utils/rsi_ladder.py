@@ -24,6 +24,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from utils.ladder_collapse import collapse_active, collapse_reason
 from utils.ladder_confirmation import check_confirmation, step_rule
 from utils.rwm_bowl import (
     is_week_closed,
@@ -889,6 +890,9 @@ def evaluate_add_buy(plan: Dict[str, Any], *, price: float, today: date,
     if plan.get("add_buy_paused"):
         out["notes"].append("자동 추가매수 보류 중")
         return out
+    if collapse_active(plan):
+        out["notes"].append(collapse_reason(plan))
+        return out
     if plan.get("last_buy_date") == today.isoformat():
         return out
     block = buy_block_of(plan)
@@ -1286,6 +1290,7 @@ class LadderStore:
             "pending_sell": None,
             "buy_block": None,
             "add_buy_paused": False,
+            "trend_collapse": None,
             "last_buy_date": None,
             "paused_from": None,
             "last_judge": None,

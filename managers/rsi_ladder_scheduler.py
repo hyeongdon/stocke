@@ -24,6 +24,7 @@ from utils.strategy_slots import parse_signal_meta
 from utils.ladder_cash import ALERT_DROP, CASH_DROPS, available_cash, cash_scenario
 from utils.ladder_confirmation import normalize_rules, step_rule
 from utils.ladder_replan import projection, propose, revision
+from utils.ladder_collapse import collapse_active, collapse_reason, collapse_state
 from utils.rsi_ladder import (
     LadderStateConflictError,
     OPEN_STATUSES,
@@ -171,6 +172,7 @@ class RsiLadderScheduler:
         self._cash_alert_task: Optional[asyncio.Task] = None
         self._snap_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._bar_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+        self._investor_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._bar_disk_loaded = False
         self._warm_inflight: set = set()
         self._warm_after = 0.0
@@ -327,7 +329,8 @@ class RsiLadderScheduler:
     async def _check_cash_alert(self, mode: str, today: str) -> None:
         """10분 감시 직후 백그라운드에서 확인. 조회 실패·불완전한 합계는 알리지 않는다."""
         try:
-            if not any(p["status"] == "ACTIVE" and not p.get("add_buy_paused") for p in self.my_plans()):
+            if not any(p["status"] == "ACTIVE" and not p.get("add_buy_paused")
+                       and not collapse_active(p) for p in self.my_plans()):
                 return
             data = await self.cash_check(alert=True)
             scenario = data["scenarios"][0]
@@ -575,6 +578,89 @@ class RsiLadderScheduler:
         weekly = [b for b in confirmed if b["date"] < today] or list(confirmed)
         return price, bars, weekly, price_live
 
+    async def _confirmed_bars(self, code: str, now: datetime) -> List[Dict[str, Any]]:
+        from utils.market_hours import last_confirmed_daily_date
+
+        settled = last_confirmed_daily_date(now)
+        bars = await self._bars(code, now)
+        return [b for b in bars if settled is None or b["date"] <= settled]
+
+    async def _investor_rows(self, code: str) -> List[Dict[str, Any]]:
+        cached = self._investor_cache.get(code)
+        if cached and time.time() - cached[0] < 600:
+            return cached[1]
+        from api.kiwoom_api import kiwoom_api
+
+        try:
+            data = await kiwoom_api.get_stock_institution_foreign_history(code, days=5)
+        except Exception as exc:
+            logger.warning("[LADDER] %s 수급 조회 실패: %s", code, exc)
+            return cached[1] if cached else []
+        if not (isinstance(data, dict) and data.get("success")):
+            return cached[1] if cached else []
+        rows = data.get("rows", [])
+        self._investor_cache[code] = (time.time(), rows)
+        return rows
+
+    def _clear_trend_collapse(self, plan: Dict[str, Any]) -> None:
+        """보유가 끝나거나 감시 대상이 아니면 보류만 지우고 회복 알림은 보내지 않는다."""
+        if not collapse_active(plan) and plan.get("trend_collapse") is None:
+            return
+        plan["trend_collapse"] = None
+        get_ladder_store().save()
+        self._snap_cache.pop(plan["id"], None)
+
+    async def _collapse_snapshot(self, plan: Dict[str, Any], now: datetime, hold: int):
+        """보유 계획의 추세 붕괴 상태. 일봉이 부족하면 이전 상태를 유지한다."""
+        if plan.get("status") not in ("ACTIVE", "FULL") or hold <= 0:
+            return None
+        try:
+            bars = await self._confirmed_bars(plan["code"], now)
+            return collapse_state(bars, await self._investor_rows(plan["code"]),
+                                  plan.get("trend_collapse"), now)
+        except Exception as exc:
+            logger.warning("[LADDER] %s 추세 붕괴 확인 실패: %s", plan.get("code"), exc)
+            return plan.get("trend_collapse")
+
+    async def _refresh_trend_collapse(self, plan: Dict[str, Any], now: datetime, hold: int) -> None:
+        if plan.get("status") not in ("ACTIVE", "FULL") or hold <= 0:
+            self._clear_trend_collapse(plan)
+            return
+        collapse = await self._collapse_snapshot(plan, now, hold)
+        prev = plan.get("trend_collapse") if isinstance(plan.get("trend_collapse"), dict) else None
+        prev_hits = list((prev or {}).get("hits") or [])
+        new_hits = list((collapse or {}).get("hits") or [])
+        store = get_ladder_store()
+        if bool(prev) == bool(collapse) and prev_hits == new_hits:
+            if collapse and collapse != prev:
+                plan["trend_collapse"] = collapse
+                store.save()
+            elif collapse:
+                plan["trend_collapse"] = collapse
+            return
+        name = html.escape(plan.get("name") or plan["code"])
+        code = plan["code"]
+        if collapse:
+            plan["trend_collapse"] = collapse
+            plan.pop("add_watch", None)
+            reason = " · ".join(new_hits)
+            store.add_event(plan["id"], "TREND_COLLAPSE", f"추세 붕괴 · 추가매수 보류 · {reason}")
+            _log(f"매수사다리 {plan.get('name') or code} 추세 붕괴 · 추가매수 보류: {reason}",
+                 "warn", stock_code=code)
+            await _send_telegram(
+                f"<b>[매수사다리 · 추세 붕괴]</b> {name} ({code})\n"
+                f"추가매수 보류 · 매도 감시 유지\n해당: {html.escape(reason)}"
+            )
+        else:
+            plan["trend_collapse"] = None
+            store.add_event(plan["id"], "TREND_RECOVER", "추세 붕괴 해제 · 추가매수 감시 재개")
+            _log(f"매수사다리 {plan.get('name') or code} 추세 붕괴 해제", stock_code=code)
+            await _send_telegram(
+                f"<b>[매수사다리 · 추세 회복]</b> {name} ({code})\n"
+                "추가매수 보류 해제 · 다음 감시부터 조건 충족 시 주문할 수 있습니다."
+            )
+        self._snap_cache.pop(plan["id"], None)
+
     @staticmethod
     async def resolve_name(code: str) -> str:
         try:
@@ -619,9 +705,16 @@ class RsiLadderScheduler:
             for plan in self.my_plans(open_only=True):
                 if waiting_only and not plan.get("add_watch"):
                     continue
+                pos = mine.get(plan["code"]) or {}
+                hold = int(pos.get("qty") or 0)
+                if hold and plan.get("status") in ("ACTIVE", "FULL"):
+                    await self._refresh_trend_collapse(plan, now, hold)
+                elif collapse_active(plan):
+                    self._clear_trend_collapse(plan)
                 if plan.get("pending_buy") or plan.get("pending_sell"):
                     continue
-                pos = mine.get(plan["code"]) or {}
+                if plan.get("status") in ("ACTIVE", "FULL") and not hold:
+                    continue
                 price = None
                 if (pos.get("qty") and plan.get("status") in ("ACTIVE", "FULL", "EXITING")
                         and normalize_sell_ladder(plan.get("sell_ladder"))["enabled"]):
@@ -673,7 +766,8 @@ class RsiLadderScheduler:
                     rule = step_rule(plan, len(auto_fills(plan)) + 1)
                     bars = []
                     if rule["mode"] != "instant":
-                        if not pos.get("qty") or plan.get("add_buy_paused") or buy_block_of(plan):
+                        if (not pos.get("qty") or plan.get("add_buy_paused") or buy_block_of(plan)
+                                or collapse_active(plan)):
                             continue
                         if rule["mode"] != "rebound" and (plan.get("add_watch") or price <= (plan_trigger(plan) or 0)):
                             try:
@@ -716,7 +810,12 @@ class RsiLadderScheduler:
                 continue
             pos = mine.get(code) or {}
             hold, avg = int(pos.get("qty") or 0), float(pos.get("avg") or 0)
-            res = judge_plan(plan, price=price, bars=bars, weekly_bars=weekly, hold=hold, avg=avg, today=today)
+            judge_src = plan
+            if dry_run:
+                judge_src = {**plan, "trend_collapse": await self._collapse_snapshot(plan, now, hold)}
+            else:
+                await self._refresh_trend_collapse(plan, now, hold)
+            res = judge_plan(judge_src, price=price, bars=bars, weekly_bars=weekly, hold=hold, avg=avg, today=today)
             if "add_watch" in res and (not hold or not _live or await self._price(code, allow_fetch=False) != price):
                 res.pop("add_watch")
                 res["buy"] = None
@@ -784,6 +883,8 @@ class RsiLadderScheduler:
             fail = "매수사다리 자동 감시 OFF — 주문 불가"
         elif block and (not extra or block["kind"] == "check_fill"):
             fail = f"매수 차단({block.get('kind')}): {block.get('reason') or '자동매수 중지'}"
+        elif collapse_active(plan) and not extra:
+            fail = collapse_reason(plan, detail=False)
         elif code in others:
             fail = f"다른 전략({others[code]})이 보유 중 — 매수사다리 주문 불가"
         elif plan.get("pending_buy"):
@@ -1738,10 +1839,11 @@ class RsiLadderScheduler:
             hold, avg = pos.get("qty") or 0, pos.get("avg") or 0
             cur = pos.get("current_price") or 0
             pnl = f"{(cur / avg - 1) * 100:+.1f}%" if avg and cur else "-"
+            extra = " · 추세 붕괴 보류" if collapse_active(p) else ""
             lines.append(
                 f"• {html.escape(p.get('name') or p['code'])} {p['status']} "
                 f"{len(auto_fills(p))}/{merge_profile(p.get('profile'))['max_steps']}차 · "
-                f"{hold}주 · 평단 {_won(avg)} · {pnl}"
+                f"{hold}주 · 평단 {_won(avg)} · {pnl}{extra}"
             )
         await _send_telegram("\n".join(lines))
 

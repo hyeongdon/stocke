@@ -212,7 +212,7 @@ async def ladder_shadow(plan_id: str):
     """단일 계획의 읽기 전용 비교. 주문 스케줄러의 판정·체결 동기화는 호출하지 않는다."""
     from utils.datetime_kst import now_kst
     from utils.ladder_shadow import compare
-    from utils.market_hours import daily_bar_settled_date, is_krx_session
+    from utils.market_hours import is_krx_session, last_confirmed_daily_date
 
     scheduler = rsi_ladder_scheduler
     _ladder_call(scheduler._assert_state_consistent)
@@ -223,7 +223,7 @@ async def ladder_shadow(plan_id: str):
         raise HTTPException(400, "보유 중인 활성·매수 완료 계획만 비교할 수 있습니다.")
     now = now_kst()
     live = is_krx_session(now)
-    settled = daily_bar_settled_date(now) or daily_bar_settled_date(now.replace(hour=7))
+    settled = last_confirmed_daily_date(now)
     try:
         bars = [b for b in await scheduler._bars(code, now) if b["date"] <= settled]
         price = await scheduler._price(code) if live else None

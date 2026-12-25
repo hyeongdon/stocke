@@ -46,6 +46,15 @@ def daily_bar_settled_date(now: Optional[datetime] = None) -> Optional[date]:
     return None
 
 
+def last_confirmed_daily_date(now: Optional[datetime] = None) -> Optional[date]:
+    """지금 시점에 쓸 수 있는 마지막 확정 일봉 거래일. 장중이면 직전 거래일."""
+    settled = daily_bar_settled_date(now)
+    if settled is not None:
+        return settled
+    kst = as_kst(now)
+    return daily_bar_settled_date(kst.replace(hour=7, minute=0, second=0, microsecond=0))
+
+
 def trading_day_block_reason(now: Optional[datetime] = None) -> Optional[str]:
     """거래 불가일이면 사유 문자열, 거래일이면 None."""
     kst = as_kst(now)

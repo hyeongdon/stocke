@@ -41,7 +41,8 @@ def test_simulated_cash_matches_step_sizing_without_mutation():
     {"pending_buy": {"step": 2}}, {"pending_sell": {"status": "HOLD"}},
     {"status": "FULL"}, {"status": "PAUSED"}, {"status": "EXITING"},
     {"last_buy_date": TODAY.isoformat()}, {"buy_block": {"kind": "no_cash"}},
-    {"add_buy_paused": True}, {"budget": 100},
+    {"add_buy_paused": True}, {"trend_collapse": {"hits": ["60일 종가 신저가", "60일선 하락 가속"]}},
+    {"budget": 100},
 ])
 def test_excluded_steps(fields):
     p = plan()
@@ -86,6 +87,8 @@ def fixture_store(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduler, "_load_settings", lambda: SimpleNamespace(is_enabled=True))
     monkeypatch.setattr(scheduler, "now_kst", lambda: datetime(2026, 12, 24, 10, 0))
     monkeypatch.setattr("utils.market_hours.is_krx_session", lambda now=None: True)
+    monkeypatch.setattr(scheduler.RsiLadderScheduler, "_refresh_trend_collapse", AsyncMock())
+    monkeypatch.setattr(scheduler.RsiLadderScheduler, "_collapse_snapshot", AsyncMock(return_value=None))
     return store
 
 

@@ -38,6 +38,8 @@ def active(tmp_path, monkeypatch):
     sch = scheduler.RsiLadderScheduler()
     pos = {"id": 1, "qty": 100, "avg": 50000}
     sch._holdings = lambda: ({plan["code"]: pos}, {})
+    sch._refresh_trend_collapse = AsyncMock()
+    sch._collapse_snapshot = AsyncMock(return_value=None)
     return plan, sch, pos
 
 
@@ -115,7 +117,8 @@ def test_invalid_rule_never_becomes_market_order(active, rule):
 
 @pytest.mark.parametrize("state", [{"pending_buy": {"qty": 2}}, {"pending_sell": {"qty": 2}},
                                    {"add_buy_paused": True}, {"last_buy_date": TODAY.isoformat()},
-                                   {"buy_block": {"kind": "no_cash"}}, {"status": "PAUSED"}])
+                                   {"buy_block": {"kind": "no_cash"}}, {"status": "PAUSED"},
+                                   {"trend_collapse": {"hits": ["60일 종가 신저가", "60일선 하락 가속"]}}])
 def test_confirmation_respects_existing_locks(active, state):
     p, _, _ = active
     observe(p, 40000)

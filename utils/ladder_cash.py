@@ -2,6 +2,7 @@
 from datetime import date
 from typing import Any, Dict, Optional
 
+from utils.ladder_collapse import collapse_active, collapse_reason
 from utils.ladder_confirmation import MODES, step_rule
 from utils.rsi_ladder import (
     auto_fills, buy_block_of, evaluate_add_buy, evaluate_sell_ladder, last_fill_price,
@@ -53,6 +54,8 @@ def cash_row(plan: dict, pos: dict, current: Optional[int], drop: int, today: da
             return dict(row, reason="매도 우선 · " + sell_rule_label(sell["sells"][0]["rule"]))
     if plan.get("add_buy_paused"):
         return dict(row, reason="자동 추가매수 보류")
+    if collapse_active(plan):
+        return dict(row, reason=collapse_reason(plan, detail=False))
     if buy_block_of(plan):
         return dict(row, reason="매수 차단")
     if plan.get("last_buy_date") == today.isoformat():
