@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -13,22 +14,38 @@ import requests
 
 from utils.datetime_kst import kst_now_iso, kst_today
 
+logger = logging.getLogger(__name__)
+
 KOFIA_URL = "https://freesis.kofia.or.kr/meta/getMetaDataList.do"
+KOFIA_LANDING = (
+    "https://freesis.kofia.or.kr/stat/FreeSIS.do"
+    "?parentDivId=MSIS10000000000000&serviceId=STATSCU0100000060"
+)
 KOFIA_HEADERS = {
-    "User-Agent": "Mozilla/5.0",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/javascript, */*; q=0.01",
     "Content-Type": "application/json; charset=UTF-8",
-    "Referer": "https://freesis.kofia.or.kr/",
+    "Origin": "https://freesis.kofia.or.kr",
+    "Referer": "https://freesis.kofia.or.kr/stat/FreeSIS.do",
+    "X-Requested-With": "XMLHttpRequest",
 }
 OBJ_DEPOSIT = "STATSCU0100000060BO"  # 증시자금추이
 OBJ_CREDIT = "STATSCU0100000070BO"  # 신용공여 잔고 추이
 HISTORY_DAYS = 30 * 365
 SNAPSHOT_TTL_SEC = 3 * 3600
 ERROR_RETRY_SEC = 600
+KOFIA_TIMEOUT_SEC = 30
+KOFIA_ATTEMPTS = 3
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPSHOT_PATH = os.path.join(_PROJECT_ROOT, "logs", "_market_funds_snapshot.json")
 
 _LOCK = threading.Lock()
+_COOKIE_LOCK = threading.Lock()
+_COOKIES: Optional[requests.cookies.RequestsCookieJar] = None
 
 
 def _to_num(v: object) -> Optional[float]:
@@ -47,7 +64,49 @@ def _ymd(s: object) -> Optional[str]:
     return f"{t[:4]}-{t[4:6]}-{t[6:]}"
 
 
-def _fetch_kofia(obj_nm: str, start: str, end: str) -> List[Dict[str, Any]]:
+def _reset_kofia_cookies() -> None:
+    global _COOKIES
+    with _COOKIE_LOCK:
+        _COOKIES = None
+
+
+def _kofia_cookies() -> requests.cookies.RequestsCookieJar:
+    """FreeSIS 화면을 먼저 열어 세션 쿠키를 받는다. 실패해도 이후 POST는 시도한다."""
+    global _COOKIES
+    with _COOKIE_LOCK:
+        if _COOKIES is not None:
+            return _COOKIES
+        session = requests.Session()
+        session.headers.update(KOFIA_HEADERS)
+        try:
+            session.get(KOFIA_LANDING, timeout=KOFIA_TIMEOUT_SEC)
+        except requests.RequestException as exc:
+            logger.warning("KOFIA landing 실패: %s", exc)
+        _COOKIES = session.cookies
+        return _COOKIES
+
+
+def _snippet(text: str, limit: int = 80) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+def parse_kofia_response(obj_nm: str, resp: requests.Response) -> List[Dict[str, Any]]:
+    text = resp.text or ""
+    if not text.strip():
+        raise RuntimeError(f"{obj_nm} 빈 응답 (HTTP {resp.status_code})")
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{obj_nm} JSON 아님 (HTTP {resp.status_code}, {_snippet(text)})"
+        ) from exc
+    rows = (payload or {}).get("ds1")
+    if not isinstance(rows, list):
+        raise RuntimeError(f"{obj_nm} 응답 형식 오류")
+    return rows
+
+
+def _fetch_kofia_once(obj_nm: str, start: str, end: str) -> List[Dict[str, Any]]:
     body = {
         "dmSearch": {
             "tmpV40": "1000000",
@@ -58,12 +117,25 @@ def _fetch_kofia(obj_nm: str, start: str, end: str) -> List[Dict[str, Any]]:
             "OBJ_NM": obj_nm,
         }
     }
-    resp = requests.post(KOFIA_URL, json=body, headers=KOFIA_HEADERS, timeout=15)
+    session = requests.Session()
+    session.headers.update(KOFIA_HEADERS)
+    session.cookies.update(_kofia_cookies())
+    resp = session.post(KOFIA_URL, json=body, timeout=KOFIA_TIMEOUT_SEC)
     resp.raise_for_status()
-    rows = (resp.json() or {}).get("ds1")
-    if not isinstance(rows, list):
-        raise RuntimeError(f"{obj_nm} 응답 형식 오류")
-    return rows
+    return parse_kofia_response(obj_nm, resp)
+
+
+def _fetch_kofia(obj_nm: str, start: str, end: str) -> List[Dict[str, Any]]:
+    last_exc: Optional[Exception] = None
+    for attempt in range(KOFIA_ATTEMPTS):
+        try:
+            return _fetch_kofia_once(obj_nm, start, end)
+        except Exception as exc:
+            last_exc = exc
+            _reset_kofia_cookies()
+            if attempt + 1 < KOFIA_ATTEMPTS:
+                time.sleep(0.4 * (attempt + 1))
+    raise last_exc or RuntimeError(f"{obj_nm} 조회 실패")
 
 
 def parse_deposit_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -180,6 +252,9 @@ def fetch_market_funds(force: bool = False) -> Dict[str, Any]:
                     fresh[key] = parsed
                 except Exception as exc:
                     errors.append(f"{key}: {exc}")
+
+        if errors:
+            logger.warning("market funds refresh failed: %s", "; ".join(errors))
 
         if not fresh:
             if snap:

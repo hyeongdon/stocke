@@ -115,6 +115,33 @@ class MarketFundsTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mf.fetch_market_funds()
 
+    def test_parse_kofia_empty_body_raises(self):
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.text = ""
+        resp.json.side_effect = ValueError("Expecting value")
+        with self.assertRaises(RuntimeError) as ctx:
+            mf.parse_kofia_response(mf.OBJ_DEPOSIT, resp)
+        self.assertIn("빈 응답", str(ctx.exception))
+
+    def test_parse_kofia_html_body_raises(self):
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.text = "<html>KOFIA web firewall blocked</html>"
+        resp.json.side_effect = ValueError("Expecting value")
+        with self.assertRaises(RuntimeError) as ctx:
+            mf.parse_kofia_response(mf.OBJ_DEPOSIT, resp)
+        self.assertIn("JSON 아님", str(ctx.exception))
+        self.assertIn("web firewall", str(ctx.exception))
+
+    def test_parse_kofia_rows(self):
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.text = '{"ds1":[]}'
+        resp.json.return_value = {"ds1": DEPOSIT_RAW}
+        rows = mf.parse_kofia_response(mf.OBJ_DEPOSIT, resp)
+        self.assertEqual(rows, DEPOSIT_RAW)
+
     def test_partial_failure_keeps_previous_series_and_retries_soon(self):
         with mock.patch.object(mf, "_fetch_kofia", side_effect=_fake_fetch()):
             mf.fetch_market_funds()

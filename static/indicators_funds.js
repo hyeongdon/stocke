@@ -384,8 +384,9 @@
       if (!r.ok || !d.success) throw new Error(d.detail || `HTTP ${r.status}`);
       rows = d.rows || [];
       const at = d.updated_at ? String(d.updated_at).replace('T', ' ').slice(0, 16) : '—';
+      const lastDate = rows.length ? rows[rows.length - 1].date : '';
       $('fundsUpdated').innerHTML = d.stale
-        ? `<span class="ind-stale">최신 조회 실패 · ${esc(at)} 저장본 표시</span>`
+        ? `<span class="ind-stale">최신 조회 실패 · ${esc(lastDate || at)}까지 저장본 표시</span>`
         : `수집 ${esc(at)}`;
       renderTiles();
       renderCharts();
