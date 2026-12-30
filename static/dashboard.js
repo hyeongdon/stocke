@@ -25,6 +25,36 @@ async function fetchJSON(url, opts) {
     clearTimeout(timer);
   }
 }
+
+const SHARED_FETCH_TTL_MS = 4000;
+const _sharedFetches = {};
+
+function sharedFetchJSON(key, url, opts, force = false) {
+  const now = Date.now();
+  const hit = _sharedFetches[key];
+  if (!force && hit && (now - hit.at) < SHARED_FETCH_TTL_MS) return hit.promise;
+  const promise = fetchJSON(url, opts).catch((err) => {
+    if (_sharedFetches[key] && _sharedFetches[key].promise === promise) delete _sharedFetches[key];
+    throw err;
+  });
+  _sharedFetches[key] = { at: now, promise };
+  return promise;
+}
+
+function fetchAccountBalance(force = false) {
+  return sharedFetchJSON('balance', '/account/balance', { timeoutMs: 25000 }, force);
+}
+function fetchTradingOrders(force = false) {
+  return sharedFetchJSON('orders', '/trading/orders?limit=200', undefined, force)
+    .catch(() => ({ orders: [] }));
+}
+function fetchSellOrdersAll(force = false) {
+  return sharedFetchJSON('sells-all', '/sell-orders/?status=ALL&limit=100', undefined, force)
+    .catch(() => ({ items: [] }));
+}
+function fetchActivityLog(force = false) {
+  return sharedFetchJSON('activity-80', '/trading/activity-log?limit=80', undefined, force);
+}
 async function postJSON(url, body) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
   if (!res.ok) throw new Error(`${res.status} ${url}`);
@@ -781,7 +811,10 @@ function renderOverseasAccount(d) {
 }
 
 /* ===== 계좌 요약 ===== */
+let _overseasInflight = null;
 async function loadOverseasAccount() {
+  if (_overseasInflight) return _overseasInflight;
+  _overseasInflight = (async () => {
   try {
     const d = await fetchJSON('/account/overseas', { timeoutMs: 25000 });
     window._usAccount = d;
@@ -803,11 +836,18 @@ async function loadOverseasAccount() {
       $('usHoldingsBody').innerHTML = emptyRow('해외 계좌 조회 실패', '🌐');
     }
   }
+  })();
+  try {
+    return await _overseasInflight;
+  } finally {
+    _overseasInflight = null;
+  }
 }
 
-async function loadAccount() {
+async function loadAccount(force = false) {
   try {
-    const d = await fetchJSON('/account/balance', { timeoutMs: 25000 });
+    const d = await fetchAccountBalance(force);
+    window._lastBalance = d;
     setConn('', '서버 연결됨');
     setAccountBadge(d);
     const holdings = accountHoldingsFromBalance(d);
@@ -853,9 +893,10 @@ async function loadAccount() {
     renderCashBreakdown(d, holdings);
     if (window._perfStats) applyRealizedSummary(window._perfStats);
     syncKiwoomHoldingsView();
-    loadOverseasAccount();
+    updateMobileWidget();
+    if (isBoardTabActive()) loadOverseasAccount();
   } catch (e) {
-    loadOverseasAccount();
+    if (isBoardTabActive()) loadOverseasAccount();
     const serverOk = await pingServer();
     if (!serverOk) {
       setConn('off', '서버 응답 없음');
@@ -1832,11 +1873,22 @@ function startBatchProgressPolling() {
   }, BATCH_PROGRESS_POLL_MS);
 }
 
+let _themeBatchInflight = null;
 async function loadThemeBatchStatus() {
+  if (_themeBatchInflight) return _themeBatchInflight;
+  _themeBatchInflight = loadThemeBatchStatusNow();
+  try {
+    return await _themeBatchInflight;
+  } finally {
+    _themeBatchInflight = null;
+  }
+}
+
+async function loadThemeBatchStatusNow() {
   const body = $('themeBatchBody');
   if (!body) return;
   try {
-    const d = await fetchJSON('/batch-status', { timeoutMs: 25000 });
+    const d = await fetchJSON('/batch-status', { timeoutMs: 45000 });
     const hint = $('themeBatchHint');
     const biz = d.latest_article_biz_date || d.latest_keyword_biz_date || '-';
     if (hint) hint.textContent = `기준일 ${biz}`;
@@ -2678,7 +2730,12 @@ async function loadPositions(live = false, opts = {}) {
   }
   try {
     if (!(window._kiwoomHoldings || []).length) {
-      try { await loadAccount(); } catch (_) { /* 비중 계산은 DB 폴백 */ }
+      try {
+        const bal = await fetchAccountBalance();
+        if (!(window._kiwoomHoldings || []).length) {
+          window._kiwoomHoldings = accountHoldingsFromBalance(bal);
+        }
+      } catch (_) { /* 비중 계산은 DB 폴백 */ }
     }
     const prevById = {};
     (window._appHoldings || []).forEach((p) => { if (p?.id != null) prevById[p.id] = p; });
@@ -2723,6 +2780,7 @@ async function loadPositions(live = false, opts = {}) {
       if ($('lastUpdated')) $('lastUpdated').textContent = new Date().toLocaleTimeString('ko-KR');
       if (!silent) toast(`보유 ${items.length}종목 현재가 갱신 완료`);
     }
+    updateMobileWidget();
   } catch (e) {
     const msg = effectiveLive ? '현재가/ATR 갱신 실패 — 잠시 후 다시 시도하세요.' : '포지션을 불러오지 못했습니다.';
     if ($('autoPositionsBody') && !silent) {
@@ -2858,8 +2916,8 @@ function orderReasonSell(o) {
 async function loadOrders() {
   try {
     const [buyRes, sellRes] = await Promise.all([
-      fetchJSON('/trading/orders?limit=200').catch(() => ({ orders: [] })),
-      fetchJSON('/sell-orders/?status=ALL&limit=100').catch(() => ({ items: [] })),
+      fetchTradingOrders(),
+      fetchSellOrdersAll(),
     ]);
     const items = [];
     for (const o of buyRes.orders || []) {
@@ -3257,8 +3315,10 @@ function runtimeBadge(on, label) {
 async function loadActivity() {
   try {
     const opsReady = typeof loadOpsHealth === 'function' ? loadOpsHealth() : null;
-    const d = await fetchJSON('/trading/activity-log?limit=80');
+    const d = await fetchActivityLog();
+    window._lastActivity = d;
     if (opsReady) await opsReady.catch(() => null);
+    updateMobileWidget();
     const rt = d.runtime || {};
     const enabled = !!rt.auto_trade_enabled;
     const stopActive = rt.stop_loss_running !== false;
@@ -3503,8 +3563,8 @@ async function loadLog() {
   const days = logDaysFilter();
   try {
     const [sells, orders] = await Promise.all([
-      fetchJSON('/sell-orders/?status=ALL&limit=100').catch(() => ({ items: [] })),
-      fetchJSON('/trading/orders?limit=200').catch(() => ({ orders: [] })),
+      fetchSellOrdersAll(),
+      fetchTradingOrders(),
     ]);
     let logs = [];
     for (const o of (sells.items || [])) {
@@ -5878,6 +5938,17 @@ function recordActiveDashboardPage() {
   }
 }
 
+function loadActiveCandidate() {
+  const name = document.querySelector('.cand-tab.active')?.dataset.cand || 'rwm';
+  if (name === 'rwm') loadRwm();
+  else if (name === 'screener') loadScreener();
+  else if (name === 'sangtta') loadSangtta();
+  else if (name === 'breakout') loadBreakout();
+  else if (name === 'fractal') loadFractal();
+  else if (name === 'jongga') loadJongga(true);
+  else if (name === 'ma1592') loadMa1592();
+}
+
 function switchCandTab(name, recordVisit = true) {
   document.querySelectorAll('.cand-tab').forEach((t) => {
     t.classList.toggle('active', t.dataset.cand === name);
@@ -5885,6 +5956,10 @@ function switchCandTab(name, recordVisit = true) {
   document.querySelectorAll('.cand-pane').forEach((p) => {
     p.classList.toggle('active', p.dataset.candPane === name);
   });
+  if ($('pane-trading')?.classList.contains('active')
+      && document.querySelector('.trading-subtab.active')?.dataset.tradingSub === 'candidates') {
+    loadActiveCandidate();
+  }
   if (recordVisit) recordActiveDashboardPage();
 }
 
@@ -5905,6 +5980,7 @@ function switchTradingSubTab(name, recordVisit = true) {
     if (frame && !frame.hasAttribute('src')) frame.src = frame.dataset.src;
   }
   if (name === 'settings') loadSettings();
+  if (name === 'candidates') loadActiveCandidate();
   if (recordVisit) recordActiveDashboardPage();
 }
 
@@ -5943,6 +6019,7 @@ function switchTab(name, recordVisit = true) {
   if (name === 'board') {
     const sub = document.querySelector('.history-subtab.active')?.dataset.historySub || 'summary';
     switchHistorySubTab(sub, recordVisit);
+    loadOverseasAccount();
   }
   if (name === 'settings') {
     loadStatus();
@@ -5980,16 +6057,42 @@ function switchSettingsSubTab(name, recordVisit = true) {
 }
 
 /* ===== Refresh orchestration ===== */
+function isSettingsTabActive() {
+  return !!$('pane-settings')?.classList.contains('active');
+}
+function isTradingTabActive() {
+  return !!$('pane-trading')?.classList.contains('active');
+}
+
+function loadVisibleTabData(force = false) {
+  if (isBoardTabActive()) {
+    loadPerformance(force);
+    loadOverseasAccount();
+    const sub = document.querySelector('.history-subtab.active')?.dataset.historySub || 'summary';
+    if (sub === 'fills') loadSells();
+    else if (sub === 'orders') loadOrders();
+  }
+  if (isSettingsTabActive()) {
+    loadStatus();
+    loadThemeBatchStatus();
+    if ($('pane-alert')?.classList.contains('active')) loadTelegram();
+  }
+  if (isTradingTabActive()) {
+    const sub = document.querySelector('.trading-subtab.active')?.dataset.tradingSub || 'ladder';
+    if (sub === 'settings') loadSettings();
+    if (sub === 'candidates') loadActiveCandidate();
+  }
+}
+
 function refreshAll() {
   $('lastUpdated').textContent = new Date().toLocaleTimeString('ko-KR');
   loadMarketIndices();
-  loadPerformance(true);
-  loadAccount(); loadStatus(); loadTelegram();
-  loadThemeBatchStatus();
+  loadAccount(true);
   // 첫 화면은 DB 포지션만 — 키움 live 동기화는 수동 새로고침/보유 탭에서
   loadPositions(false, { silent: true });
-  loadSells(); loadOrders();
-  loadActivity(); loadLog(); loadSettings();
+  loadActivity();
+  loadLog();
+  loadVisibleTabData(true);
 }
 const refreshMap = {
   positions: () => loadPositions(true), sells: loadSells, orders: loadOrders,
@@ -6021,11 +6124,11 @@ function setupAutoRefresh() {
     if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
     if (cb.checked) {
       autoTimer = setInterval(() => {
-        loadAccount(); loadStatus();
+        loadAccount();
         loadMarketIndices();
-        loadThemeBatchStatus();
         loadPositions(false, { silent: true });
-        loadSells(); loadOrders(); loadLog();
+        loadLog();
+        loadVisibleTabData(false);
         if ($('pane-settings')?.classList.contains('active') && $('pane-alert')?.classList.contains('active')) refreshConditionAlertStatuses();
         $('lastUpdated').textContent = new Date().toLocaleTimeString('ko-KR');
       }, AUTO_REFRESH_MS);
@@ -6045,7 +6148,6 @@ function startActivityPolling() {
       // 매수 실패가 PENDING→FAILED로 바뀌면 체결 로그에 바로 보이도록
       if (_activityPollCount % LOG_REFRESH_EVERY_N_ACTIVITY === 0) {
         loadLog();
-        loadOrders();
       }
     }
   }, ACTIVITY_REFRESH_MS);
@@ -6054,17 +6156,11 @@ function startActivityPolling() {
 let mobileWidgetTimer = null;
 let deferredPwaInstallPrompt = null;
 
-async function loadMobileWidget() {
+function updateMobileWidget() {
   if (!$('mobileWidget')) return;
-  const results = await Promise.allSettled([
-    fetchJSON('/account/balance', { timeoutMs: 25000 }),
-    fetchJSON('/positions/?status=HOLDING&limit=100', { timeoutMs: 15000 }),
-    fetchJSON('/trading/activity-log?limit=20', { timeoutMs: 15000 }),
-  ]);
-
-  const account = results[0].status === 'fulfilled' ? results[0].value : null;
-  const positions = results[1].status === 'fulfilled' ? results[1].value : null;
-  const activity = results[2].status === 'fulfilled' ? results[2].value : null;
+  const account = window._lastBalance;
+  const positions = window._appHoldings;
+  const activity = window._lastActivity;
 
   if (account) {
     const breakdown = account.balance_breakdown || {};
@@ -6080,8 +6176,7 @@ async function loadMobileWidget() {
   }
 
   if (positions) {
-    const count = (positions.items || []).length;
-    $('mobileWidgetPositions').textContent = `${count}종목`;
+    $('mobileWidgetPositions').textContent = `${positions.length}종목`;
   }
 
   if (activity) {
@@ -6099,9 +6194,19 @@ async function loadMobileWidget() {
     }
   }
 
-  if ($('mobileWidgetUpdated')) {
+  if ($('mobileWidgetUpdated') && (account || positions || activity)) {
     $('mobileWidgetUpdated').textContent = `갱신 ${new Date().toLocaleTimeString('ko-KR')}`;
   }
+}
+
+async function loadMobileWidget() {
+  if (!$('mobileWidget')) return;
+  await Promise.allSettled([
+    loadAccount(),
+    loadPositions(false, { silent: true }),
+    loadActivity(),
+  ]);
+  updateMobileWidget();
 }
 
 function initMobileWidget() {
@@ -6111,7 +6216,6 @@ function initMobileWidget() {
       else switchTab('auto');
     });
   });
-  loadMobileWidget();
   if (mobileWidgetTimer) clearInterval(mobileWidgetTimer);
   mobileWidgetTimer = setInterval(loadMobileWidget, 30000);
 }
@@ -6234,5 +6338,4 @@ document.addEventListener('DOMContentLoaded', () => {
     recordActiveDashboardPage();
   }
   refreshAll();
-  if (document.querySelector('.cand-tab.active')?.dataset.cand === 'rwm') loadRwm();
 });

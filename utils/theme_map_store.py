@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import time
 from collections import defaultdict
 from datetime import date, datetime
 from typing import Dict, List, Optional
@@ -768,8 +769,37 @@ def get_keywords_today(session: Session, limit: int = 20) -> List[Dict]:
     ]
 
 
+_THEME_BATCH_STATUS_CACHE: Dict[str, object] = {"at": 0.0, "data": None}
+_THEME_BATCH_STATUS_TTL_SEC = 60.0
+_THEME_BATCH_STATUS_RUNNING_TTL_SEC = 5.0
+
+
+def clear_theme_batch_status_cache() -> None:
+    _THEME_BATCH_STATUS_CACHE["at"] = 0.0
+    _THEME_BATCH_STATUS_CACHE["data"] = None
+
+
 def get_theme_batch_status(session: Session) -> Dict:
     """대시보드용 테마/뉴스 배치 현황 요약."""
+    now = time.time()
+    cached = _THEME_BATCH_STATUS_CACHE.get("data")
+    if isinstance(cached, dict):
+        progress = cached.get("stock_news_progress") or {}
+        ttl = (
+            _THEME_BATCH_STATUS_RUNNING_TTL_SEC
+            if isinstance(progress, dict) and progress.get("running")
+            else _THEME_BATCH_STATUS_TTL_SEC
+        )
+        if (now - float(_THEME_BATCH_STATUS_CACHE.get("at") or 0)) < ttl:
+            return dict(cached)
+
+    payload = _compute_theme_batch_status(session)
+    _THEME_BATCH_STATUS_CACHE["at"] = now
+    _THEME_BATCH_STATUS_CACHE["data"] = payload
+    return dict(payload)
+
+
+def _compute_theme_batch_status(session: Session) -> Dict:
     latest_theme_at = (
         session.query(func.max(ThemeTagEdge.observed_at))
         .filter(ThemeTagEdge.source == "naver_theme")

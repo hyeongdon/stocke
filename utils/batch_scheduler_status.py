@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
@@ -154,7 +155,9 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
 
 _KNOWN_BY_TASK: Dict[str, Dict[str, Any]] = {b["task_name"]: b for b in KNOWN_BATCHES}
 _SCHEDULER_CACHE: Dict[str, Any] = {"at": 0.0, "tasks": {}}
-_SCHEDULER_CACHE_TTL = 45.0
+_SCHEDULER_CACHE_TTL = 180.0
+_PROCESS_CACHE: Dict[str, Any] = {"at": 0.0, "lines": []}
+_PROCESS_CACHE_TTL = 30.0
 
 
 def _run_cmd(cmd: List[str], timeout: float = 60.0) -> str:
@@ -187,7 +190,65 @@ def _run_powershell(script: str, timeout: float = 15.0) -> str:
         return ""
 
 
+def _task_row_from_csv(raw: str, fallback_name: str) -> Dict[str, Any]:
+    missing = {"task_name": fallback_name, "registered": False}
+    if not raw:
+        return missing
+    try:
+        rows = list(csv.reader(io.StringIO(raw)))
+    except csv.Error:
+        return missing
+    row = None
+    for candidate in rows:
+        if not candidate:
+            continue
+        head = candidate[0].strip().strip('"').lower()
+        if head in {"taskname", "작업 이름", "hostname"}:
+            continue
+        row = candidate
+        break
+    if not row:
+        return missing
+    path = row[0].strip().strip('"').lstrip("\\") or fallback_name
+    next_run = row[1].strip().strip('"') if len(row) > 1 else None
+    status = row[2].strip().strip('"') if len(row) > 2 else None
+    if status and status.upper() in {"ERROR", "오류"}:
+        return missing
+    return {
+        "task_name": path,
+        "registered": True,
+        "enabled": status not in ("Disabled", "사용 안 함"),
+        "scheduler_state": status,
+        "next_run_at": next_run if next_run and next_run.upper() != "N/A" else None,
+        "last_run_at": None,
+        "schedule": None,
+        "command": None,
+    }
+
+
+def _query_one_task(name: str) -> Dict[str, Any]:
+    raw = _run_cmd(["schtasks", "/Query", "/TN", name, "/FO", "CSV", "/NH"], timeout=8.0)
+    return _task_row_from_csv(raw, name)
+
+
+def _discover_tasks_from_known() -> Dict[str, Dict[str, Any]]:
+    """등록된 Stocke 작업만 병렬 조회한다. 전체 schtasks 목록은 쓰지 않는다."""
+    known_names = [b["task_name"] for b in KNOWN_BATCHES]
+    tasks: Dict[str, Dict[str, Any]] = {}
+    workers = min(6, max(1, len(known_names)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_query_one_task, name): name for name in known_names}
+        for fut in as_completed(futures):
+            name = futures[fut]
+            try:
+                tasks[name] = fut.result()
+            except Exception:
+                tasks[name] = {"task_name": name, "registered": False}
+    return tasks
+
+
 def _discover_tasks_from_csv() -> Dict[str, Dict[str, Any]]:
+    """이전 전체 조회 경로. 테스트·폴백용으로 유지한다."""
     raw = _run_cmd(["schtasks", "/Query", "/FO", "CSV"], timeout=60.0)
     if not raw:
         return {}
@@ -227,7 +288,7 @@ def _query_all_stocke_tasks(force_refresh: bool = False) -> Dict[str, Dict[str, 
     ):
         return dict(_SCHEDULER_CACHE["tasks"])
 
-    tasks = _discover_tasks_from_csv()
+    tasks = _discover_tasks_from_known()
     known_names = [b["task_name"] for b in KNOWN_BATCHES]
     for name in known_names:
         if name not in tasks:
@@ -248,6 +309,11 @@ def _file_mtime_iso(path: str) -> Optional[str]:
 
 
 def _running_process_lines() -> List[str]:
+    now = time.time()
+    cached_at = float(_PROCESS_CACHE.get("at") or 0)
+    if cached_at and (now - cached_at) < _PROCESS_CACHE_TTL:
+        return [str(x) for x in (_PROCESS_CACHE.get("lines") or [])]
+
     script = """
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
   Where-Object { $_.Name -match '^(python|pythonw|cmd|powershell)\\.exe$' } |
@@ -255,17 +321,19 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
   ConvertTo-Json -Compress
 """
     raw = _run_powershell(script, timeout=12.0)
-    if not raw:
-        return []
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, str):
-            return [parsed]
-        if isinstance(parsed, list):
-            return [str(x) for x in parsed]
-    except json.JSONDecodeError:
-        return [raw]
-    return []
+    lines: List[str] = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, str):
+                lines = [parsed]
+            elif isinstance(parsed, list):
+                lines = [str(x) for x in parsed]
+        except json.JSONDecodeError:
+            lines = [raw]
+    _PROCESS_CACHE["at"] = now
+    _PROCESS_CACHE["lines"] = lines
+    return list(lines)
 
 
 def _is_running(needles: List[str], process_lines: List[str]) -> bool:

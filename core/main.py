@@ -1,5 +1,6 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -553,6 +554,7 @@ app.add_middleware(
     same_site="lax",
     https_only=False,
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 from core.routers import (  # noqa: E402
     conditions,
