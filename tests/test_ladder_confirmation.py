@@ -40,6 +40,7 @@ def active(tmp_path, monkeypatch):
     sch._holdings = lambda: ({plan["code"]: pos}, {})
     sch._refresh_trend_collapse = AsyncMock()
     sch._collapse_snapshot = AsyncMock(return_value=None)
+    sch._cash_balance = AsyncMock(return_value=10_000_000)
     return plan, sch, pos
 
 

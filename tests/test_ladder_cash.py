@@ -8,7 +8,10 @@ import pytest
 
 import managers.rsi_ladder_scheduler as scheduler
 import utils.rsi_ladder as ladder
-from utils.ladder_cash import available_cash, cash_row, cash_scenario
+from utils.ladder_cash import (
+    allocate_cash_buys, available_cash, can_resume_cash_wait, cash_row, cash_scenario,
+    reserved_add_cash,
+)
 
 
 TODAY = date(2026, 12, 24)
@@ -40,7 +43,7 @@ def test_simulated_cash_matches_step_sizing_without_mutation():
 @pytest.mark.parametrize("fields", [
     {"pending_buy": {"step": 2}}, {"pending_sell": {"status": "HOLD"}},
     {"status": "FULL"}, {"status": "PAUSED"}, {"status": "EXITING"},
-    {"last_buy_date": TODAY.isoformat()}, {"buy_block": {"kind": "no_cash"}},
+    {"last_buy_date": TODAY.isoformat()}, {"buy_block": {"kind": "check_fill"}},
     {"add_buy_paused": True}, {"trend_collapse": {"hits": ["60일 종가 신저가", "60일선 하락 가속"]}},
     {"budget": 100},
 ])
@@ -89,6 +92,7 @@ def fixture_store(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.market_hours.is_krx_session", lambda now=None: True)
     monkeypatch.setattr(scheduler.RsiLadderScheduler, "_refresh_trend_collapse", AsyncMock())
     monkeypatch.setattr(scheduler.RsiLadderScheduler, "_collapse_snapshot", AsyncMock(return_value=None))
+    monkeypatch.setattr(scheduler.RsiLadderScheduler, "_cash_balance", AsyncMock(return_value=10_000_000))
     return store
 
 
@@ -161,3 +165,87 @@ def test_after_close_resets_day_limit_uses_only_settled_close(fixture_store, mon
     assert data["next_day"] and data["scenarios"][2]["total"] == 395_010
     sch._bar_entry = lambda *_: ([{"date": date(2026, 12, 23), "close": 19_400}], True)
     assert asyncio.run(sch.cash_check())["scenarios"][2]["remaining"] is None
+
+
+def test_no_cash_block_still_counts_needed_cash():
+    p = plan(buy_block={"kind": "no_cash"}, last_buy_date=TODAY.isoformat())
+    row = cash_row(p, POS, 18_000, 10, TODAY)
+    assert row["amount"] > 0 and row["cash_wait"] and "예수금 부족" in row["reason"]
+    blocked = cash_row(plan(buy_block={"kind": "check_fill"}), POS, 18_000, 10, TODAY)
+    assert blocked["amount"] == 0 and blocked["reason"] == "매수 차단"
+
+
+def test_allocate_prefers_deeper_drop_then_lower_step():
+    rows = allocate_cash_buys([
+        {"code": "A", "price": 9500, "trigger": 10000, "step": 3, "qty": 10, "created_at": "2"},
+        {"code": "B", "price": 9000, "trigger": 10000, "step": 2, "qty": 10, "created_at": "1"},
+    ], 90_000)
+    assert [r["code"] for r in rows] == ["B", "A"]
+    assert rows[0]["allocated"] and rows[0]["alloc_qty"] == 10
+    assert not rows[1]["allocated"]
+    passthrough = allocate_cash_buys([{"code": "A", "price": 1000, "qty": 2, "step": 2}], None)
+    assert passthrough[0]["allocated"]
+
+
+def test_reserve_skips_collapse_pause_and_other_strategy():
+    today = TODAY
+    live = plan()
+    paused = plan("B", add_buy_paused=True)
+    collapsed = plan("C", trend_collapse={"hits": ["60일 종가 신저가", "60일선 하락 가속"]})
+    waiting = plan("D", buy_block={"kind": "no_cash"}, last_buy_date=TODAY.isoformat())
+    total = reserved_add_cash([live, paused, collapsed, waiting], today)
+    assert total == ladder.step_budget(live, 2) + ladder.step_budget(waiting, 2)
+    assert reserved_add_cash([live], today, exclude_code="A") == 0
+    assert can_resume_cash_wait(waiting, 20_000, 18_000)
+    assert not can_resume_cash_wait(waiting, 100, 18_000)
+    collapsed["buy_block"] = {"kind": "no_cash"}
+    assert not can_resume_cash_wait(collapsed, 1_000_000, 18_000)
+    fill = plan("E", buy_block={"kind": "check_fill"})
+    assert not can_resume_cash_wait(fill, 1_000_000, 18_000)
+
+
+def test_zero_cash_watch_does_not_create_buy_signal(fixture_store, monkeypatch):
+    sch = scheduler.RsiLadderScheduler()
+    sch._holdings = lambda: ({"A": POS}, {})
+    sch._price = AsyncMock(return_value=18_000)
+    sch._cash_balance = AsyncMock(return_value=0)
+    sch._submit_buy = AsyncMock()
+    monkeypatch.setattr(scheduler, "_send_telegram", AsyncMock(return_value=True))
+    rows = asyncio.run(sch.run_price_watch())
+    sch._submit_buy.assert_not_called()
+    assert rows[0]["buy"] is None
+    assert fixture_store.get("A")["buy_block"]["kind"] == "no_cash"
+
+
+def test_cash_recovery_resumes_no_cash_but_not_check_fill(fixture_store, monkeypatch):
+    sch = scheduler.RsiLadderScheduler()
+    p = fixture_store.get("A")
+    p.update(buy_block={"kind": "no_cash", "reason": "부족", "step": 2}, last_buy_date=TODAY.isoformat())
+    sch._holdings = lambda: ({"A": POS}, {})
+    sch._price = AsyncMock(return_value=18_000)
+    sch._cash_balance = AsyncMock(return_value=500_000)
+    sch._submit_buy = AsyncMock(return_value=(True, "ok"))
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(scheduler, "_send_telegram", send)
+    rows = asyncio.run(sch.run_price_watch())
+    assert p.get("buy_block") in (None, {})
+    assert rows[0]["buy"]
+    sch._submit_buy.assert_awaited()
+    p["buy_block"] = {"kind": "check_fill", "reason": "미확인"}
+    sch._submit_buy.reset_mock()
+    asyncio.run(sch.run_price_watch())
+    assert p["buy_block"]["kind"] == "check_fill"
+    sch._submit_buy.assert_not_called()
+
+
+def test_collapse_cash_wait_does_not_auto_resume(fixture_store):
+    sch = scheduler.RsiLadderScheduler()
+    p = fixture_store.get("A")
+    p.update(buy_block={"kind": "no_cash"}, trend_collapse={"hits": ["a", "b"]})
+    sch._holdings = lambda: ({"A": POS}, {})
+    sch._price = AsyncMock(return_value=18_000)
+    sch._cash_balance = AsyncMock(return_value=500_000)
+    sch._submit_buy = AsyncMock()
+    asyncio.run(sch.run_price_watch())
+    assert p["buy_block"]["kind"] == "no_cash"
+    sch._submit_buy.assert_not_called()

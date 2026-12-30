@@ -21,7 +21,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from utils.datetime_kst import now_kst
 from utils.strategy_slots import parse_signal_meta
-from utils.ladder_cash import ALERT_DROP, CASH_DROPS, available_cash, cash_scenario
+from utils.ladder_cash import (
+    ALERT_DROP, CASH_DROPS, allocate_cash_buys, available_cash, can_resume_cash_wait,
+    cash_scenario, cash_wait_plan,
+)
 from utils.ladder_confirmation import normalize_rules, step_rule
 from utils.ladder_replan import projection, propose, revision
 from utils.ladder_collapse import collapse_active, collapse_reason, collapse_state
@@ -180,6 +183,7 @@ class RsiLadderScheduler:
         self._quote_on = False
         self._tg_offset: Optional[int] = None
         self._tg_primed = False
+        self._cash_cache: Tuple[float, Optional[int]] = (0.0, None)
 
     # ───────────────────────── lifecycle ─────────────────────────
 
@@ -229,6 +233,8 @@ class RsiLadderScheduler:
         await self._advance_sell_holds()
         await self._refine_fill_prices()
         now = now_kst()
+        if store.enabled and is_krx_trading_day(now) and WATCH_START_HM <= _hm(now) < WATCH_END_HM:
+            await self._resume_cash_waits()
         if not store.enabled or not is_krx_trading_day(now):
             return
         today = now.date().isoformat()
@@ -270,8 +276,7 @@ class RsiLadderScheduler:
         store.add_event(None, "CASH_ALERT", f"{mode} 추가매수 현금 부족 알림 {'ON' if enabled else 'OFF'}")
         return {"enabled": enabled}
 
-    @staticmethod
-    async def _cash_balance(settings) -> Optional[int]:
+    async def _cash_balance(self, settings) -> Optional[int]:
         from api.kiwoom_api import kiwoom_api
         from utils.api_traffic_guard import APIPriority
 
@@ -281,10 +286,100 @@ class RsiLadderScheduler:
             if raw and raw.get("_stale"):
                 await asyncio.sleep(2)
                 raw = await kiwoom_api.get_account_balance(priority=APIPriority.LOW, max_wait=3.0)
-            return available_cash(raw, settings)
+            cash = available_cash(raw, settings)
+            self._cash_cache = (time.time(), cash)
+            return cash
         except Exception as exc:
             logger.warning("[LADDER] 현금 점검 잔고 조회 실패: %s", exc)
             return None
+
+    async def _available_cash(self, *, max_age: float = 15.0) -> Optional[int]:
+        cached_at, cached = self._cash_cache
+        if cached_at and time.time() - cached_at <= max_age:
+            return cached
+        return await self._cash_balance(_load_settings())
+
+    async def _resume_cash_waits(self) -> List[str]:
+        """현금이 회복되면 no_cash 차단만 자동 해제. check_fill·붕괴·보류는 유지."""
+        waiting = [p for p in self.my_plans(open_only=True) if cash_wait_plan(p)]
+        if not waiting:
+            return []
+        cash = await self._available_cash()
+        if cash is None:
+            return []
+        store = get_ladder_store()
+        resumed: List[str] = []
+        mine, _ = self._holdings()
+        for plan in waiting:
+            pos = mine.get(plan["code"]) or {}
+            price = int(pos.get("current_price") or 0) or await self._price(plan["code"], allow_fetch=False)
+            if not price:
+                price = await self._price(plan["code"])
+            if not can_resume_cash_wait(plan, cash, price):
+                continue
+            if not clear_buy_block(plan):
+                continue
+            plan["last_buy_date"] = None
+            store.add_event(plan["id"], "BUY_UNBLOCK", "현금 회복 — 자동 매수 재개", save=False)
+            self._snap_cache.pop(plan["id"], None)
+            resumed.append(plan.get("name") or plan["code"])
+        if resumed:
+            store.save()
+            await _send_telegram(
+                "<b>[매수사다리 · 현금 회복]</b> "
+                + html.escape(", ".join(resumed[:6]))
+                + " 자동 매수를 다시 감시합니다."
+            )
+        return resumed
+
+    async def _defer_cash_buy(self, plan: Dict[str, Any], *, step: int, price: int, cash: int) -> str:
+        reason = f"매수 가능 금액 부족 (가능 {int(cash):,}원, 1주 {int(price):,}원)"
+        first = set_buy_block(plan, kind="no_cash", reason=reason, step=step or None)
+        if plan.get("fills"):
+            plan["last_buy_date"] = now_kst().date().isoformat()
+        store = get_ladder_store()
+        if first:
+            store.add_event(
+                plan["id"], "BUY_BLOCK",
+                f"{step or '?'}차 예수금 부족 — 자동 매수 중지: {reason}",
+                save=False,
+            )
+            await _send_telegram(
+                f"<b>[매수사다리 · 예수금 부족]</b> "
+                f"{html.escape(plan.get('name') or '')} ({plan['code']})\n"
+                f"{step or '?'}차 매수 보류 — 신호 없이 대기\n"
+                f"{html.escape(reason)}\n"
+                f"현금이 회복되면 자동으로 다시 감시합니다."
+            )
+        store.save()
+        self._snap_cache.pop(plan["id"], None)
+        return reason
+
+    async def _submit_allocated_buys(self, pending: List[Dict[str, Any]]) -> None:
+        if not pending:
+            return
+        cash = await self._available_cash()
+        allocated = allocate_cash_buys(pending, cash)
+        for row in allocated:
+            plan = row["plan"]
+            buy = row["buy"]
+            price = int(row["price"])
+            if not row.get("allocated"):
+                msg = await self._defer_cash_buy(
+                    plan, step=int(buy["step"]), price=price, cash=int(cash or 0),
+                )
+                row["result_row"]["buy_result"] = msg
+                row["result_row"]["buy"] = None
+                continue
+            qty = int(row.get("alloc_qty") or buy["qty"])
+            ok, msg = await self._submit_buy(
+                plan, step=buy["step"], qty=qty, price=price,
+                reason=row["reason"], extra=False, cap=buy.get("cap"),
+            )
+            row["result_row"]["buy_result"] = msg
+            if not ok:
+                row["result_row"]["buy"] = None
+            self._snap_cache.pop(plan["id"], None)
 
     async def cash_check(self, *, alert: bool = False) -> dict:
         """주문 경로와 분리. 장중에는 유효한 캐시만, 장외에는 마지막 확정 종가만 쓴다."""
@@ -698,9 +793,11 @@ class RsiLadderScheduler:
         """기본 10분, 기준가 도달 후 확인 대기 중인 종목만 1분. 같은 시세로 매도 우선."""
         self._assert_state_consistent()
         async with self._lock:
+            await self._resume_cash_waits()
             now = now_kst()
             today = now.date()
             results: List[Dict[str, Any]] = []
+            pending_buys: List[Dict[str, Any]] = []
             mine, _ = self._holdings()
             for plan in self.my_plans(open_only=True):
                 if waiting_only and not plan.get("add_watch"):
@@ -782,12 +879,15 @@ class RsiLadderScheduler:
                 row = {"plan_id": plan["id"], "code": plan["code"], "price": price,
                        "trigger": add["trigger"], "buy": add["buy"], "notes": add.get("notes", [])}
                 if add["buy"]:
-                    b = add["buy"]
-                    ok, msg = await self._submit_buy(plan, step=b["step"], qty=b["qty"], price=price,
-                                                     reason=f"[장중 감시] {b['reason']}", extra=False, cap=b.get("cap"))
-                    row["buy_result"] = msg
-                    self._snap_cache.pop(plan["id"], None)
+                    pending_buys.append({
+                        "plan": plan, "buy": add["buy"], "price": price,
+                        "trigger": add["trigger"], "step": add["buy"]["step"],
+                        "qty": add["buy"]["qty"], "created_at": plan.get("created_at"),
+                        "code": plan["code"], "reason": f"[장중 감시] {add['buy']['reason']}",
+                        "result_row": row,
+                    })
                 results.append(row)
+            await self._submit_allocated_buys(pending_buys)
             return results
 
     async def _run_judge(self, trigger: str, dry_run: bool) -> Dict[str, Any]:
@@ -796,8 +896,10 @@ class RsiLadderScheduler:
         today = now.date()
         if not dry_run:
             self.reconcile()
+            await self._resume_cash_waits()
         mine, _ = self._holdings()
         results: List[Dict[str, Any]] = []
+        pending_buys: List[Dict[str, Any]] = []
         for plan in self.my_plans(open_only=True):
             code = plan["code"]
             try:
@@ -853,11 +955,15 @@ class RsiLadderScheduler:
                 if is_take_profit(rules):
                     plan["status"] = "EXITING"
             elif res["buy"]:
-                b = res["buy"]
-                ok, msg = await self._submit_buy(plan, step=b["step"], qty=b["qty"], price=price,
-                                                 reason=b["reason"], extra=False, cap=b.get("cap"))
-                row["buy_result"] = msg
+                pending_buys.append({
+                    "plan": plan, "buy": res["buy"], "price": price,
+                    "trigger": res["trigger"], "step": res["buy"]["step"],
+                    "qty": res["buy"]["qty"], "created_at": plan.get("created_at"),
+                    "code": plan["code"], "reason": res["buy"]["reason"],
+                    "result_row": row,
+                })
         if not dry_run:
+            await self._submit_allocated_buys(pending_buys)
             store.data["last_judge"] = {"date": today.isoformat(), "at": now.isoformat(timespec="seconds"),
                                         "trigger": trigger, "count": len(results)}
             store.add_event(None, "JUDGE", f"{trigger} 판정 — {len(results)}개 계획")
@@ -894,6 +1000,16 @@ class RsiLadderScheduler:
             fail = "확인 매수 상한 또는 보유 상태 변경"
         elif qty <= 0:
             fail = "수량 0"
+        elif not extra:
+            cash = await self._available_cash()
+            if cash is not None and int(price) > 0 and int(cash) < int(price):
+                fail = await self._defer_cash_buy(plan, step=step, price=int(price), cash=int(cash))
+                return False, fail
+            if cash is not None and int(price) > 0:
+                qty = min(int(qty), int(cash) // int(price))
+                if qty <= 0:
+                    fail = await self._defer_cash_buy(plan, step=step, price=int(price), cash=int(cash))
+                    return False, fail
         if fail:
             # 이미 예수금 부족으로 막힌 상태면 이벤트·텔레그램 스팸 방지
             if block and not extra and str(block.get("kind")) == "no_cash":

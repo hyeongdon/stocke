@@ -43,6 +43,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.market_hours.is_krx_session", lambda now=None: True)
     monkeypatch.setattr("utils.market_hours.daily_bar_settled_date",
                         lambda now=None: None if now and getattr(now, "hour", 10) == 10 else TODAY)
+    monkeypatch.setattr(scheduler.RsiLadderScheduler, "_cash_balance", AsyncMock(return_value=10_000_000))
     send = AsyncMock(return_value=True)
     monkeypatch.setattr(scheduler, "_send_telegram", send)
     sch = scheduler.RsiLadderScheduler()

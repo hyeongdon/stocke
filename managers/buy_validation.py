@@ -242,13 +242,23 @@ class BuyValidationMixin:
             deposit = account_info.get("deposit", 0)
             reserve = account_info.get("cash_reserve", 0)
             pct = cash_reserve_pct(self.auto_trade_settings) if self.auto_trade_settings else 10.0
+            reserved = 0
+            if strategy_key != "rsi_ladder" or not is_add_buy:
+                from utils.ladder_cash import load_reserved_add_cash
+
+                reserved = load_reserved_add_cash(
+                    exclude_code=signal.stock_code if strategy_key == "rsi_ladder" else None,
+                )
+                if reserved:
+                    investable = max(0, int(investable) - int(reserved))
 
             if investable <= 0:
+                extra = f", 사다리 예약 {reserved:,}원" if reserved else ""
                 return {
                     "valid": False,
                     "reason": (
                         f"현금 보유 {pct:.0f}% 유지 — 매수 가능 0원 "
-                        f"(예수금 {deposit:,}원, 보유 {reserve:,}원)"
+                        f"(예수금 {deposit:,}원, 보유 {reserve:,}원{extra})"
                     ),
                 }
 

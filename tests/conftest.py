@@ -4,6 +4,15 @@
 pytest 수집 시 운영 토큰 재발급·DB 변경 위험이 있고, 모듈 import 시 sys.stdout 을 교체해 캡처가 깨지므로 제외한다.
 """
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ladder_cash_reserve(monkeypatch):
+    """운영 사다리 상태 파일의 예약 현금이 다른 매수 검증 테스트를 흔들지 않게 한다."""
+    monkeypatch.setattr("utils.ladder_cash.load_reserved_add_cash", lambda **kw: 0)
+
+
 collect_ignore = [
     "api/test_account_balance.py",
     "api/test_naver_crawler.py",
