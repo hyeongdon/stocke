@@ -223,8 +223,9 @@ class Config:
     CPU_ALERT_COOLDOWN_SEC = _env_int("CPU_ALERT_COOLDOWN_SEC", 900)
     CPU_ALERT_TELEGRAM = _env_bool("CPU_ALERT_TELEGRAM", True)
 
-    # ===== 뉴스 키워드 추출 (KeyBERT) =====
-    KEYWORD_USE_KEYBERT = _env_bool("KEYWORD_USE_KEYBERT", True)
+    # ===== 뉴스 키워드 추출 =====
+    # 기본은 Kiwi 명사 빈도. true 이면 Hugging Face 문장 임베딩(CPU 큼)을 쓴다.
+    KEYWORD_USE_KEYBERT = _env_bool("KEYWORD_USE_KEYBERT", False)
     KEYBERT_MODEL = _env("KEYBERT_MODEL", "jhgan/ko-sroberta-multitask")
     KEYBERT_USE_MMR = _env_bool("KEYBERT_USE_MMR", True)
     KEYBERT_DIVERSITY = _env_float("KEYBERT_DIVERSITY", 0.5)
@@ -233,7 +234,7 @@ class Config:
     # ===== 종목 뉴스 배치 (미니PC 친화 기본값, 목표 ~30분) =====
     # theme=테마 편입 종목만 / all=전종목(수시간·고CPU)
     STOCK_NEWS_UNIVERSE = _env("STOCK_NEWS_UNIVERSE", "theme").lower()
-    # KeyBERT CPU 기준 종목당 ~10~15초 → 120종 ≈ 20~30분
+    # Kiwi 명사 빈도 기준. KeyBERT를 켜면 종목당 10~15초, 120종 ≈ 20~30분
     STOCK_NEWS_MAX_STOCKS_PER_DAY = _env_int("STOCK_NEWS_MAX_STOCKS_PER_DAY", 120)
     STOCK_NEWS_CHUNK_SIZE = _env_int("STOCK_NEWS_CHUNK_SIZE", 40)
 

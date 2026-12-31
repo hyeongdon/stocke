@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 import re
 from collections import Counter
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 from core.config import Config
 
@@ -110,6 +110,37 @@ def canonicalize(token: str) -> str:
     return mapped.upper() if mapped.upper() in KEEP_UPPER else mapped
 
 
+def _blocked_keywords(extra_stopwords: Optional[Iterable[str]] = None) -> set[str]:
+    blocked = {canonicalize(w).lower() for w in load_stopwords() if w}
+    for raw in extra_stopwords or []:
+        token = canonicalize(str(raw or "").strip())
+        if token:
+            blocked.add(token.lower())
+            blocked.add(str(raw).strip().lower())
+    whitelist = {canonicalize(w).lower() for w in load_whitelist() if w}
+    return blocked - whitelist
+
+
+def filter_keyword_rows(
+    rows: List[dict],
+    *,
+    extra_stopwords: Optional[Iterable[str]] = None,
+) -> List[dict]:
+    blocked = _blocked_keywords(extra_stopwords)
+    out: List[dict] = []
+    seen: set[str] = set()
+    for row in rows or []:
+        kw = str((row or {}).get("keyword") or "").strip()
+        if not kw:
+            continue
+        key = kw.lower()
+        if key in seen or key in blocked:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
 def extract_keywords_rules(texts: Iterable[str], *, min_len: int = 2, top_n: int = 30) -> List[dict]:
     """공백 분리 + 빈도 집계 (KeyBERT 미사용 시 fallback)."""
     stopwords = load_stopwords()
@@ -130,28 +161,37 @@ def extract_keywords_rules(texts: Iterable[str], *, min_len: int = 2, top_n: int
     return [{"keyword": k, "mention_count": int(v)} for k, v in counter.most_common(top_n)]
 
 
-def extract_keywords(texts: Iterable[str], *, min_len: int = 2, top_n: int = 30) -> List[dict]:
-    """KeyBERT 우선, 실패 시 규칙 기반 빈도 추출."""
+def extract_keywords(
+    texts: Iterable[str],
+    *,
+    min_len: int = 2,
+    top_n: int = 30,
+    extra_stopwords: Optional[Iterable[str]] = None,
+) -> List[dict]:
+    """Kiwi 명사 빈도. KEYWORD_USE_KEYBERT 일 때만 문장 임베딩을 쓴다."""
     materialized = [t for t in texts if (t or "").strip()]
     if not materialized:
         return []
 
+    rows: List[dict] = []
     if Config.KEYWORD_USE_KEYBERT:
         try:
             from utils.theme_keyword_keybert import extract_keywords_keybert
 
             rows = extract_keywords_keybert(materialized, min_len=min_len, top_n=top_n)
-            if rows:
-                return rows
         except Exception as e:
-            logger.warning("KeyBERT 키워드 추출 실패 — Kiwi 후보 fallback: %s", e)
-            try:
-                from utils.theme_keyword_keybert import extract_keywords_kiwi_freq
+            logger.warning("KeyBERT 키워드 추출 실패 — Kiwi 명사 빈도로 전환: %s", e)
+            rows = []
 
-                rows = extract_keywords_kiwi_freq(materialized, min_len=min_len, top_n=top_n)
-                if rows:
-                    return rows
-            except Exception as e2:
-                logger.warning("Kiwi 후보 fallback 실패 — 규칙 fallback: %s", e2)
+    if not rows:
+        try:
+            from utils.theme_keyword_keybert import extract_keywords_kiwi_freq
 
-    return extract_keywords_rules(materialized, min_len=min_len, top_n=top_n)
+            rows = extract_keywords_kiwi_freq(materialized, min_len=min_len, top_n=top_n)
+        except Exception as e:
+            logger.warning("Kiwi 키워드 추출 실패 — 규칙 빈도로 전환: %s", e)
+            rows = []
+
+    if not rows:
+        rows = extract_keywords_rules(materialized, min_len=min_len, top_n=top_n)
+    return filter_keyword_rows(rows, extra_stopwords=extra_stopwords)[:top_n]

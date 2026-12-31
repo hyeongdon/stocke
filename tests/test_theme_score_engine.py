@@ -45,6 +45,90 @@ def test_market_cohesion_fallback_mention():
     assert score == 0.5
 
 
+def test_old_news_title_edges_are_excluded_from_news_keywords():
+    from datetime import date, datetime
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from core.models import TagArticle, TagArticleKeywordEdge, ThemeTag, ThemeTagEdge
+    from utils.theme_score_engine import _bulk_stock_news_keywords
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    for table in (
+        ThemeTag.__table__,
+        ThemeTagEdge.__table__,
+        TagArticle.__table__,
+        TagArticleKeywordEdge.__table__,
+    ):
+        table.create(bind=engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        tag = ThemeTag(
+            tag_key="kw_hbm",
+            name_ko="HBM",
+            tag_type="news_keyword",
+            source="news_title",
+            created_at=datetime(2026, 8, 24),
+            updated_at=datetime(2026, 8, 24),
+        )
+        session.add(tag)
+        session.flush()
+        session.add(
+            ThemeTagEdge(
+                stock_code="005930",
+                stock_name="삼성전자",
+                tag_id=tag.id,
+                source="news_title",
+                biz_date=None,
+                weight=3.0,
+                observed_at=datetime(2026, 8, 24, 16, 0, 0),
+            )
+        )
+        session.add(
+            ThemeTagEdge(
+                stock_code="005930",
+                stock_name="삼성전자",
+                tag_id=tag.id,
+                source="news_title",
+                biz_date=date(2026, 8, 24),
+                weight=3.0,
+                observed_at=datetime(2026, 8, 24, 16, 0, 1),
+            )
+        )
+        art = TagArticle(
+            source="naver_news",
+            biz_date=date(2026, 8, 24),
+            collected_at=datetime(2026, 8, 24, 16, 0, 0),
+            title="HBM 기사",
+            url="https://example.test/old",
+            stock_code="005930",
+            stock_name="삼성전자",
+        )
+        session.add(art)
+        session.flush()
+        session.add(
+            TagArticleKeywordEdge(
+                article_id=art.id,
+                tag_id=tag.id,
+                source="news_title",
+                weight=2.0,
+                observed_at=datetime(2026, 8, 24, 16, 0, 0),
+            )
+        )
+        session.commit()
+        got = _bulk_stock_news_keywords(session, ["005930"], date(2026, 12, 30))
+        assert got.get("005930") in ({}, None) or "hbm" not in got.get("005930", {})
+    finally:
+        session.close()
+        engine.dispose()
+
+
 def test_theme_keyword_set_and_tier():
     kws = _theme_keyword_set("AI / 반도체", {})
     assert "ai" in kws

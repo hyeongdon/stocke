@@ -1,12 +1,12 @@
 # Windows 작업 스케줄러 - 종목 뉴스/키워드 배치
-# 기본은 비활성(키워드 수집 중단). 재개할 때만 등록하세요.
+# 평일 22:45, 테마 유니버스 120종. 전종목은 -FullMarket 만.
 # 사용:
+#   powershell -ExecutionPolicy Bypass -File scripts\install_stock_news_batch_task.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\install_stock_news_batch_task.ps1 -Uninstall
-#   powershell ... -At "16:30"          # 재등록(비권장)
 #   powershell ... -FullMarket          # 전종목(비권장, 수시간·고CPU)
 
 param(
-    [string]$At = "16:30",
+    [string]$At = "22:45",
     [string]$TaskName = "stocke-stock-news-batch",
     [ValidateSet("theme", "all")]
     [string]$Universe = "theme",
@@ -43,7 +43,7 @@ if ($Uninstall) {
 try {
     $atTime = [DateTime]::ParseExact($At, "HH:mm", $null)
 } catch {
-    throw "invalid time format, use -At 16:30"
+    throw "invalid time format, use -At 22:45"
 }
 
 if ($SingleRun) {
@@ -61,7 +61,7 @@ $action = New-ScheduledTaskAction `
     -Argument $taskArgs `
     -WorkingDirectory $Root
 
-$trigger = New-ScheduledTaskTrigger -Daily -At $atTime
+$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $atTime
 
 $limitHours = if ($FullMarket) { 6 } else { 2 }
 $settings = New-ScheduledTaskSettingsSet `
@@ -79,7 +79,7 @@ $principal = New-ScheduledTaskPrincipal `
 $desc = if ($FullMarket) {
     "stocke stock news FULL market (heavy)"
 } else {
-    "stocke stock news light: theme stocks, max $MaxStocksPerDay/day"
+    "stocke stock news light: theme universe, max $MaxStocksPerDay/day, weekdays $At"
 }
 
 Register-ScheduledTask `
@@ -91,9 +91,11 @@ Register-ScheduledTask `
     -Description $desc `
     -Force | Out-Null
 
+Enable-ScheduledTask -TaskName $TaskName | Out-Null
+
 Write-Host ""
 Write-Host "registered: $TaskName" -ForegroundColor Green
-Write-Host "  daily at: $At"
+Write-Host "  weekdays at: $At"
 Write-Host "  command: $pythonExe $taskArgs"
 Write-Host "  universe: $Universe  max/day: $MaxStocksPerDay  chunk: $MaxStocksPerRun"
 Write-Host "  log: $Root\logs\stock_news_daily_batch.log"

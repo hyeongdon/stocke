@@ -499,9 +499,14 @@ async function loadArticlesByKeyword(keyword) {
 async function loadKeywords() {
   const d = await fetchJSON("/theme-map/keywords/today?limit=20");
   const items = d.items || [];
-  $("kwHint").textContent = `${items.length}개`;
+  const biz = d.biz_date || "-";
+  const src = d.source === "news_title" ? "뉴스" : (d.source || "-");
+  $("kwHint").textContent = d.stale
+    ? `기준일 ${biz} · 갱신 필요`
+    : `${items.length}개 · ${biz} · ${src} · 기사 ${d.article_count || 0}건/${d.article_stock_count || 0}종목`;
   if (!items.length) {
-    $("keywordBody").innerHTML = `<div class="empty"><span class="ico">🧪</span>데이터가 없습니다. 스냅샷 갱신을 눌러주세요.</div>`;
+    const reason = d.reason || "뉴스 키워드가 없습니다. 장후 뉴스 배치가 끝나면 표시됩니다.";
+    $("keywordBody").innerHTML = `<div class="empty"><span class="ico">🧪</span>${esc(reason)}</div>`;
     return;
   }
   $("keywordBody").innerHTML = `<div class="theme-list">${
@@ -777,7 +782,7 @@ async function refreshSnapshot() {
       top_n: "0",
       include_kiwoom: "true",
       include_alphasquare: "true",
-      include_news_keywords: "true",
+      include_news_keywords: "false",
     });
     const d = await fetchJSON(`/theme-map/refresh?${qs}`, { method: "POST" });
     const asOk = d.alphasquare_ok;
@@ -786,10 +791,14 @@ async function refreshSnapshot() {
       asOk == null ? null : `AS ${asOk ? "ok" : "fail"}`,
       kwOk == null ? null : `K ${kwOk ? "ok" : "fail"}`,
     ].filter(Boolean).join(" · ");
-    toast(
-      `갱신 완료: 테마 ${d.themes} · 매핑 ${d.edges} · 키워드 ${d.keywords}` +
-        (extra ? ` (${extra})` : "")
-    );
+    if (d.ok === false) {
+      toast(`갱신 실패: ${d.error || "네이버 테마 수집 실패"}` + (extra ? ` (${extra})` : ""), true);
+    } else {
+      toast(
+        `갱신 완료: 테마 ${d.themes} · 매핑 ${d.edges}` +
+          (extra ? ` (${extra})` : "")
+      );
+    }
     await loadAll();
   } catch (e) {
     toast(`갱신 실패: ${e.message}`, true);

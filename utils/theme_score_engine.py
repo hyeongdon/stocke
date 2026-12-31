@@ -22,6 +22,7 @@ from core.models import (
     ThemeTagEdge,
 )
 from utils.datetime_kst import kst_today, utc_now_naive
+from utils.keyword_freshness import keyword_cutoff_date
 
 logger = logging.getLogger(__name__)
 
@@ -121,24 +122,22 @@ def _bulk_stock_news_keywords(
             variants.append(v)
             variant_to_norm[v] = c
 
+    cutoff = keyword_cutoff_date(biz_date)
     edges = (
         session.query(ThemeTagEdge, ThemeTag)
         .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
         .filter(ThemeTagEdge.stock_code.in_(variants))
         .filter(ThemeTagEdge.source == "news_title")
         .filter(ThemeTag.tag_type.in_(["news_keyword", "keyword"]))
+        .filter(ThemeTagEdge.biz_date.isnot(None))
+        .filter(ThemeTagEdge.biz_date >= cutoff)
+        .filter(ThemeTagEdge.biz_date <= biz_date)
         .all()
     )
-    biz_iso = biz_date.isoformat()
     for edge, tag in edges:
         code = variant_to_norm.get(str(edge.stock_code))
         if not code:
             continue
-        meta = edge.meta_json or {}
-        edge_date = meta.get("biz_date")
-        if edge_date and str(edge_date) != biz_iso:
-            if edge.observed_at and edge.observed_at.date() != biz_date:
-                continue
         kw = (tag.name_ko or "").strip().lower()
         if kw:
             out[code][kw] += float(edge.weight or 1.0)
@@ -148,7 +147,8 @@ def _bulk_stock_news_keywords(
         .join(ThemeTag, ThemeTag.id == TagArticleKeywordEdge.tag_id)
         .join(TagArticle, TagArticle.id == TagArticleKeywordEdge.article_id)
         .filter(TagArticle.stock_code.in_(variants))
-        .filter(TagArticle.biz_date == biz_date)
+        .filter(TagArticle.biz_date >= cutoff)
+        .filter(TagArticle.biz_date <= biz_date)
         .filter(TagArticle.source == "naver_news")
         .all()
     )
@@ -543,6 +543,9 @@ def compute_theme_scores_for_date(
         extra = (
             session.query(ThemeTagEdge.stock_code)
             .filter(ThemeTagEdge.source == "news_title")
+            .filter(ThemeTagEdge.biz_date.isnot(None))
+            .filter(ThemeTagEdge.biz_date >= keyword_cutoff_date(biz_date))
+            .filter(ThemeTagEdge.biz_date <= biz_date)
             .distinct()
             .all()
         )
@@ -575,7 +578,10 @@ def compute_theme_scores_for_date(
     keyword_mentions: Dict[str, int] = {}
     for row in (
         session.query(KeywordDailyStat)
-        .filter(KeywordDailyStat.biz_date == biz_date)
+        .filter(
+            KeywordDailyStat.biz_date == biz_date,
+            KeywordDailyStat.source == "news_title",
+        )
         .all()
     ):
         keyword_mentions[str(row.keyword or "").strip()] = int(row.mention_count or 0)

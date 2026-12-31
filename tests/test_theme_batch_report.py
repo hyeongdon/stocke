@@ -106,5 +106,82 @@ class ThemeBatchReportFormatTests(unittest.TestCase):
         self.assertIn("boom", html)
 
 
+class ThemeBatchReportStatsTests(unittest.TestCase):
+    def test_one_theme_snapshot_is_failure(self):
+        from datetime import datetime
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+
+        from core.models import KeywordDailyStat, ThemeScoreDaily, ThemeTag, ThemeTagEdge
+
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        for table in (
+            ThemeTag.__table__,
+            ThemeTagEdge.__table__,
+            KeywordDailyStat.__table__,
+            ThemeScoreDaily.__table__,
+        ):
+            table.create(bind=engine)
+        session = sessionmaker(bind=engine)()
+        try:
+            tag = ThemeTag(
+                tag_key="theme_fb",
+                name_ko="AI반도체",
+                tag_type="theme",
+                source="naver_theme",
+                created_at=datetime(2026, 12, 30),
+                updated_at=datetime(2026, 12, 30),
+            )
+            session.add(tag)
+            session.flush()
+            session.add(
+                ThemeTagEdge(
+                    stock_code="005930",
+                    stock_name="삼성전자",
+                    tag_id=tag.id,
+                    source="naver_theme",
+                    biz_date=date(2026, 12, 30),
+                    observed_at=datetime(2026, 12, 30, 13, 0, 0),
+                )
+            )
+            session.add(
+                KeywordDailyStat(
+                    keyword="ai반도체",
+                    biz_date=date(2026, 12, 30),
+                    mention_count=1,
+                    stock_count=3,
+                    delta_vs_prev=0,
+                    trend_label="flat",
+                    source="theme_name",
+                    updated_at=datetime(2026, 12, 30, 22, 0, 0),
+                )
+            )
+            session.commit()
+            stats = collect_theme_batch_report_stats(
+                session,
+                {
+                    "ok": True,
+                    "themes": 1,
+                    "edges": 1,
+                    "keywords": 1,
+                    "biz_date": "2026-12-30",
+                    "scores": {"ok": True, "scores_written": 0, "stocks": 0},
+                },
+            )
+            self.assertFalse(stats["ok"])
+            self.assertTrue(any("테마 수 적음" in w for w in stats["warnings"]))
+            self.assertTrue(any("테마명 키워드만" in w for w in stats["warnings"]))
+            self.assertEqual(stats["top_keywords"], [])
+        finally:
+            session.close()
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

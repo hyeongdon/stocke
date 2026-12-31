@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import unittest
 from datetime import date, datetime
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from utils.theme_alphasquare_crawler import (
@@ -189,29 +188,12 @@ class TestStoreAlphasquareEdges(unittest.TestCase):
 class TestTradeFlowThemeMap(unittest.TestCase):
     def test_combines_all_sources_and_deduplicates_names(self):
         biz = date(2026, 8, 20)
-        rows = [
-            (
-                SimpleNamespace(
-                    stock_code="005930", source="naver_theme", biz_date=biz,
-                    inclusion_flag=True, rank=1,
-                ),
-                SimpleNamespace(name_ko="반도체", tag_type="theme"),
-            ),
-            (
-                SimpleNamespace(
-                    stock_code="005930", source="alphasquare_theme", biz_date=biz,
-                    inclusion_flag=True, rank=2,
-                ),
-                SimpleNamespace(name_ko="AI반도체", tag_type="theme"),
-            ),
-            (
-                SimpleNamespace(
-                    stock_code="005930", source="kiwoom_theme", biz_date=biz,
-                    inclusion_flag=True, rank=3,
-                ),
-                SimpleNamespace(name_ko="반도체", tag_type="theme"),
-            ),
+        edge_rows = [
+            ("005930", 1, 1),
+            ("005930", 2, 2),
+            ("005930", 3, 3),
         ]
+        tag_rows = [(1, "반도체"), (2, "AI반도체"), (3, "반도체")]
 
         class FakeQuery:
             def __init__(self, values):
@@ -238,7 +220,11 @@ class TestTradeFlowThemeMap(unittest.TestCase):
 
             def query(self, *args):
                 self.calls += 1
-                return FakeQuery([] if self.calls == 1 else rows)
+                if self.calls == 1:
+                    return FakeQuery([])
+                if self.calls == 2:
+                    return FakeQuery(edge_rows)
+                return FakeQuery(tag_rows)
 
         result = get_trade_flow_theme_map(FakeSession(), ["005930"])
         self.assertEqual(result["005930"]["themes"], ["반도체", "AI반도체"])

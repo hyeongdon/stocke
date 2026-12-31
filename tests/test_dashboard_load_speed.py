@@ -78,5 +78,5 @@ def test_positions_wait_for_shared_balance_instead_of_second_account_load():
 def test_chart_js_is_deferred_and_gzip_enabled():
     assert 'chart.umd.min.js"></script>' not in DASHBOARD_HTML.split("</head>", 1)[0]
     assert 'defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"' in DASHBOARD_HTML
-    assert 'defer src="/static/dashboard.js?v=218"' in DASHBOARD_HTML
+    assert 'defer src="/static/dashboard.js?v=219"' in DASHBOARD_HTML
     assert "GZipMiddleware" in MAIN_PY

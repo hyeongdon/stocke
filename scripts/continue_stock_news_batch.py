@@ -148,6 +148,16 @@ def _tg(fn, **kwargs) -> None:
 
 def main() -> int:
     today = _today_kst()
+    try:
+        from datetime import date as date_cls
+        from utils.keyword_freshness import is_trading_day
+
+        if not is_trading_day(date_cls.fromisoformat(today)):
+            print(f"AUTO_LOOP_SKIP_HOLIDAY={today}", flush=True)
+            return 0
+    except Exception as exc:
+        print(f"AUTO_LOOP_HOLIDAY_CHECK_ERROR={exc}", flush=True)
+
     universe, max_day, chunk = _cfg()
     started = time.monotonic()
     print(

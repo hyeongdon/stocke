@@ -230,7 +230,11 @@ def collect_theme_batch_report_stats(
             or 0
         )
 
-    kw_rows = _keyword_rows(session, biz)
+    kw_rows = [
+        r
+        for r in _keyword_rows(session, biz)
+        if (r.source or "") == "news_title"
+    ]
     if not today_kw:
         today_kw = len(kw_rows)
 
@@ -251,12 +255,34 @@ def collect_theme_batch_report_stats(
         warnings.append(f"배치 실패: {result.get('error') or 'unknown'}")
     if scores and not scores.get("ok", True):
         warnings.append(f"스코어 실패: {scores.get('error') or 'unknown'}")
-    if today_themes and today_themes < _EXPECTED_THEMES_MIN:
+    if today_themes < _EXPECTED_THEMES_MIN:
         warnings.append(f"테마 수 적음 ({today_themes} < {_EXPECTED_THEMES_MIN})")
+        ok = False
     if today_edges < _EXPECTED_EDGES_MIN:
         warnings.append(f"편입 엣지 적음 ({today_edges:,} < {_EXPECTED_EDGES_MIN:,})")
-    if today_kw <= 0:
-        warnings.append("키워드 0건 — KeyBERT/추출 경로 확인")
+        ok = False
+    news_kw = int(
+        session.query(func.count(KeywordDailyStat.id))
+        .filter(
+            KeywordDailyStat.biz_date == biz,
+            KeywordDailyStat.source == "news_title",
+        )
+        .scalar()
+        or 0
+    )
+    theme_name_kw = int(
+        session.query(func.count(KeywordDailyStat.id))
+        .filter(
+            KeywordDailyStat.biz_date == biz,
+            KeywordDailyStat.source == "theme_name",
+        )
+        .scalar()
+        or 0
+    )
+    if news_kw <= 0:
+        warnings.append("뉴스 키워드 0건 — 뉴스 배치 확인")
+    if theme_name_kw > 0 and news_kw <= 0:
+        warnings.append("테마명 키워드만 있음 — 오늘의 키워드로 쓰지 않음")
     if kiwoom and kiwoom.get("skipped"):
         pass
     elif kiwoom and result.get("kiwoom_ok") is False:
@@ -562,7 +588,7 @@ def build_notify_only_result(session: Session, biz: Optional[date] = None) -> Di
         .scalar()
         or 0
     )
-    ok = edges > 0 and kw_n > 0
+    ok = themes >= _EXPECTED_THEMES_MIN and edges >= _EXPECTED_EDGES_MIN
     return {
         "ok": ok,
         "themes": themes,

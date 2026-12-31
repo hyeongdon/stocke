@@ -94,8 +94,8 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
         "task_name": "stocke-theme-mart-batch",
         "process_needles": ["theme_mart_batch.py"],
         "log_file": os.path.join(LOG_DIR, "theme_mart_batch.log"),
-        "default_schedule": "매일 18:00",
-        "description": "네이버 테마 전체(266개) 종목 매핑 스냅샷",
+        "default_schedule": "매일 22:00",
+        "description": "네이버·키움·알파스퀘어 테마 종목 매핑 스냅샷",
     },
     {
         "id": "fundamental",
@@ -147,8 +147,8 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
         "task_name": "stocke-stock-news-batch",
         "process_needles": ["stock_news_daily_batch.py"],
         "log_file": os.path.join(LOG_DIR, "stock_news_daily_batch.log"),
-        "default_schedule": "비활성 (키워드 수집 중단)",
-        "description": "전체 종목 네이버 뉴스→키워드 수집 — 현재 스케줄 비활성",
+        "default_schedule": "평일 22:45",
+        "description": "테마 유니버스 120종 네이버 뉴스→오늘의 키워드 집계",
         "has_progress": True,
     },
 ]

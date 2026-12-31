@@ -25,10 +25,15 @@ from utils.theme_score_engine import compute_theme_scores_for_date
 from utils.batch_scheduler_status import get_batch_jobs_status
 from utils.datetime_kst import kst_today, utc_now_naive
 from utils.stock_news_progress import get_stock_news_progress
-from utils.theme_keyword_rules import extract_keywords
 from utils.theme_alphasquare_crawler import crawl_alphasquare_theme_snapshot_sync
 from utils.theme_kiwoom_crawler import crawl_kiwoom_theme_snapshot_sync
-from utils.theme_naver_crawler import crawl_theme_list, crawl_theme_stocks
+from utils.keyword_freshness import keyword_cutoff_date, keyword_stats_are_stale
+from utils.theme_naver_crawler import (
+    MIN_FULL_THEME_COUNT,
+    crawl_theme_detail,
+    crawl_theme_list,
+    is_demo_theme_no,
+)
 
 THEME_EDGE_SOURCES = ("naver_theme", "kiwoom_theme", "alphasquare_theme")
 SOURCE_KIWOOM_THEME = "kiwoom_theme"
@@ -430,144 +435,83 @@ def refresh_theme_mapping_snapshot(
 ) -> Dict:
     now = utc_now_naive()
     biz = kst_today()
+    _ = include_news_keywords, news_stock_limit_per_theme  # 키워드는 뉴스 배치에서만 집계
 
     themes = crawl_theme_list(limit=top_n)
+    naver_error = None
+    min_themes = MIN_FULL_THEME_COUNT if int(top_n or 0) <= 0 else 1
     if not themes:
-        return {"ok": False, "error": "테마 목록이 비어 있습니다."}
-
-    # 당일 정적 편입 스냅샷 교체
-    session.query(ThemeTagEdge).filter(
-        ThemeTagEdge.source == SOURCE_NAVER_THEME,
-        ThemeTagEdge.biz_date == biz,
-    ).delete(synchronize_session=False)
+        naver_error = "네이버 테마 목록이 비어 있습니다."
+    elif any(is_demo_theme_no(t.get("theme_no")) for t in themes):
+        naver_error = "네이버 테마 수집이 데모 데이터를 반환했습니다."
+    elif len(themes) < min_themes:
+        naver_error = f"네이버 테마 수 부족 ({len(themes)} < {min_themes})"
 
     inserted_edges = 0
-    theme_names: List[str] = []
-    keyword_stock_sets: Dict[str, set] = defaultdict(set)
-    keyword_counter = defaultdict(int)
-    for t in themes:
-        theme_name = t["theme_name"]
-        theme_no = t["theme_no"]
-        theme_names.append(theme_name)
-        tag = _upsert_tag(
-            session,
-            tag_key=f"theme_{theme_no}_{_slug(theme_name)}",
-            name_ko=theme_name,
-            tag_type="theme",
-            source=SOURCE_NAVER_THEME,
-            meta_json={
+    crawled_edges = 0
+    crawled_payloads: List[tuple] = []
+    if not naver_error:
+        for t in themes:
+            detail = crawl_theme_detail(t["theme_no"])
+            stocks = list(detail.get("stocks") or [])
+            crawled_edges += len(stocks)
+            crawled_payloads.append((t, detail, stocks))
+        min_edges = 4000 if int(top_n or 0) <= 0 else 1
+        if crawled_edges < min_edges:
+            naver_error = f"네이버 테마 편입 부족 ({crawled_edges} < {min_edges})"
+            crawled_payloads = []
+
+    if not naver_error:
+        # 검증이 끝난 뒤에만 당일 네이버 스냅샷을 교체한다.
+        session.query(ThemeTagEdge).filter(
+            ThemeTagEdge.source == SOURCE_NAVER_THEME,
+            ThemeTagEdge.biz_date == biz,
+        ).delete(synchronize_session=False)
+
+        for t, detail, stocks in crawled_payloads:
+            theme_name = t["theme_name"]
+            theme_no = t["theme_no"]
+            meta = {
                 "naver_theme_no": theme_no,
                 "valid_from": biz.isoformat(),
-            },
-        )
-
-        stocks = crawl_theme_stocks(theme_no)
-        for idx, stock in enumerate(stocks):
-            edge = ThemeTagEdge(
-                stock_code=stock["stock_code"],
-                stock_name=stock["stock_name"],
-                tag_id=tag.id,
+            }
+            if detail.get("theme_description"):
+                meta["theme_description"] = detail.get("theme_description")
+            if t.get("change_rate") is not None:
+                meta["change_rate"] = t.get("change_rate")
+            elif detail.get("change_rate") is not None:
+                meta["change_rate"] = detail.get("change_rate")
+            tag = _upsert_tag(
+                session,
+                tag_key=f"theme_{theme_no}_{_slug(theme_name)}",
+                name_ko=theme_name,
+                tag_type="theme",
                 source=SOURCE_NAVER_THEME,
-                role="leader" if idx == 0 else "member",
-                weight=1.0,
-                biz_date=biz,
-                rank=idx + 1,
-                inclusion_flag=True,
-                reason_text=f"네이버 테마 '{theme_name}' 편입",
-                observed_at=now,
-                meta_json={"naver_theme_no": theme_no},
+                meta_json=meta,
             )
-            session.add(edge)
-            inserted_edges += 1
-        # 키워드 집계(기본): 테마명 자체
-        base_kws = extract_keywords([theme_name], top_n=10)
-        for kw in base_kws:
-            keyword_counter[kw["keyword"]] += int(kw["mention_count"])
-            for stock in stocks:
-                keyword_stock_sets[kw["keyword"]].add(stock["stock_code"])
 
-        # 키워드 집계(확장): 종목 뉴스 제목+요약(description) 기반 (본문 크롤 없음)
-        if include_news_keywords and stocks:
-            for stock in stocks[: max(1, news_stock_limit_per_theme)]:
-                titles = _fetch_news_titles(stock["stock_name"], display=8)
-                if not titles:
-                    continue
-                kws = extract_keywords(titles, top_n=8)
-                for kw in kws:
-                    k = kw["keyword"]
-                    keyword_counter[k] += int(kw["mention_count"])
-                    keyword_stock_sets[k].add(stock["stock_code"])
-                    kw_tag = _upsert_tag(
-                        session,
-                        tag_key=f"kw_{_slug(k)}",
-                        name_ko=k,
-                        tag_type="news_keyword",
-                        source="news_title",
-                    )
-                    session.add(
-                        ThemeTagEdge(
-                            stock_code=stock["stock_code"],
-                            stock_name=stock["stock_name"],
-                            tag_id=kw_tag.id,
-                            source="news_title",
-                            role="peer",
-                            weight=0.5,
-                            observed_at=now,
-                            meta_json={"from": "naver_news_title", "theme": theme_name},
-                        )
-                    )
-                    inserted_edges += 1
-
-    if keyword_counter:
-        kw_rows = [
-            {"keyword": k, "mention_count": int(v)}
-            for k, v in sorted(keyword_counter.items(), key=lambda x: x[1], reverse=True)[:50]
-        ]
-    else:
-        kw_rows = extract_keywords(theme_names, top_n=50)
-    prev_date = (
-        session.query(func.max(KeywordDailyStat.biz_date))
-        .filter(KeywordDailyStat.biz_date < biz)
-        .scalar()
-    )
-    prev_map = {}
-    if prev_date:
-        for row in session.query(KeywordDailyStat).filter(KeywordDailyStat.biz_date == prev_date).all():
-            prev_map[row.keyword] = int(row.mention_count or 0)
-
-    for row in kw_rows:
-        kw = row["keyword"]
-        cnt = int(row["mention_count"])
-        prev = prev_map.get(kw, 0)
-        delta = cnt - prev
-        trend = "new" if prev == 0 else ("up" if delta > 0 else ("down" if delta < 0 else "flat"))
-        existing = session.query(KeywordDailyStat).filter(
-            KeywordDailyStat.biz_date == biz,
-            KeywordDailyStat.keyword == kw,
-        ).first()
-        stock_count = len(keyword_stock_sets.get(kw, set()))
-        if existing:
-            existing.mention_count = cnt
-            existing.stock_count = stock_count
-            existing.delta_vs_prev = delta
-            existing.trend_label = trend
-            existing.updated_at = utc_now_naive()
-        else:
-            session.add(
-                KeywordDailyStat(
-                    keyword=kw,
+            for idx, stock in enumerate(stocks):
+                edge = ThemeTagEdge(
+                    stock_code=stock["stock_code"],
+                    stock_name=stock["stock_name"],
+                    tag_id=tag.id,
+                    source=SOURCE_NAVER_THEME,
+                    role="leader" if idx == 0 else "member",
+                    weight=1.0,
                     biz_date=biz,
-                    mention_count=cnt,
-                    stock_count=stock_count,
-                    delta_vs_prev=delta,
-                    trend_label=trend,
-                    source="theme_name",
-                    updated_at=utc_now_naive(),
+                    rank=idx + 1,
+                    inclusion_flag=True,
+                    reason_text=f"네이버 테마 '{theme_name}' 편입",
+                    observed_at=now,
+                    meta_json={"naver_theme_no": theme_no},
                 )
-            )
+                session.add(edge)
+                inserted_edges += 1
 
-    # 네이버 커밋 후 키움·알파스퀘어 수집 — 장후 배치에서 네이버 다음 단계
-    session.commit()
+        session.commit()
+    else:
+        session.rollback()
+        themes = []
 
     kiwoom_result: Dict = {"ok": False, "skipped": True, "themes": 0, "edges": 0, "api_calls": 0}
     if include_kiwoom:
@@ -631,13 +575,16 @@ def refresh_theme_mapping_snapshot(
 
     score_result = compute_theme_scores_for_date(session, biz_date=biz)
 
+    naver_ok = naver_error is None
     return {
-        "ok": True,
-        "themes": len(themes),
-        "edges": inserted_edges,
-        "keywords": len(kw_rows),
+        "ok": bool(naver_ok),
+        "error": naver_error,
+        "themes": len(themes) if naver_ok else 0,
+        "edges": inserted_edges if naver_ok else 0,
+        "keywords": 0,
         "biz_date": biz.isoformat(),
         "scores": score_result,
+        "naver_ok": naver_ok,
         "kiwoom": kiwoom_result,
         # 키움/알파스퀘어 실패해도 네이버 스냅샷은 유지 (배치 overall ok)
         "kiwoom_ok": bool(kiwoom_result.get("ok")) if include_kiwoom else None,
@@ -745,28 +692,83 @@ def get_stocks_by_tag(session: Session, tag_id: int, limit: int = 200) -> List[D
     return out
 
 
-def get_keywords_today(session: Session, limit: int = 20) -> List[Dict]:
-    biz = session.query(func.max(KeywordDailyStat.biz_date)).scalar()
-    if not biz:
-        return []
-    rows = (
-        session.query(KeywordDailyStat)
-        .filter(KeywordDailyStat.biz_date == biz)
-        .order_by(KeywordDailyStat.mention_count.desc(), KeywordDailyStat.stock_count.desc())
-        .limit(max(1, min(limit, 100)))
-        .all()
+def get_keywords_today_payload(session: Session, limit: int = 20) -> Dict:
+    """오늘의 키워드. 뉴스 집계만 보여 주고, 오래되면 목록을 비운다."""
+    latest_news = (
+        session.query(func.max(KeywordDailyStat.biz_date))
+        .filter(KeywordDailyStat.source == "news_title")
+        .scalar()
     )
-    return [
-        {
-            "keyword": r.keyword,
-            "biz_date": r.biz_date.isoformat() if r.biz_date else None,
-            "mention_count": int(r.mention_count or 0),
-            "stock_count": int(r.stock_count or 0),
-            "delta_vs_prev": int(r.delta_vs_prev or 0),
-            "trend_label": r.trend_label,
-        }
-        for r in rows
-    ]
+    latest_any = session.query(func.max(KeywordDailyStat.biz_date)).scalar()
+    article_count = 0
+    article_stocks = 0
+    if latest_news:
+        article_count = int(
+            session.query(func.count(TagArticle.id))
+            .filter(TagArticle.biz_date == latest_news, TagArticle.source == "naver_news")
+            .scalar()
+            or 0
+        )
+        article_stocks = int(
+            session.query(func.count(func.distinct(TagArticle.stock_code)))
+            .filter(TagArticle.biz_date == latest_news, TagArticle.source == "naver_news")
+            .scalar()
+            or 0
+        )
+
+    stale = keyword_stats_are_stale(latest_news)
+    reason = None
+    if latest_news is None:
+        reason = "뉴스 키워드가 아직 없습니다. 테마명 집계는 오늘의 키워드로 쓰지 않습니다."
+        if latest_any:
+            reason = (
+                f"뉴스 키워드가 없습니다. 마지막 집계일 {latest_any.isoformat()} 은 "
+                "테마명 기반이라 표시하지 않습니다."
+            )
+    elif stale:
+        reason = f"뉴스 키워드 기준일 {latest_news.isoformat()} 이 오래되어 숨깁니다."
+
+    items: List[Dict] = []
+    if latest_news and not stale:
+        rows = (
+            session.query(KeywordDailyStat)
+            .filter(
+                KeywordDailyStat.biz_date == latest_news,
+                KeywordDailyStat.source == "news_title",
+            )
+            .order_by(
+                KeywordDailyStat.mention_count.desc(),
+                KeywordDailyStat.stock_count.desc(),
+            )
+            .limit(max(1, min(limit, 100)))
+            .all()
+        )
+        items = [
+            {
+                "keyword": r.keyword,
+                "biz_date": r.biz_date.isoformat() if r.biz_date else None,
+                "mention_count": int(r.mention_count or 0),
+                "stock_count": int(r.stock_count or 0),
+                "delta_vs_prev": int(r.delta_vs_prev or 0),
+                "trend_label": r.trend_label,
+                "source": r.source,
+            }
+            for r in rows
+        ]
+
+    return {
+        "items": items,
+        "biz_date": latest_news.isoformat() if latest_news else None,
+        "source": "news_title" if latest_news else None,
+        "stale": bool(stale or latest_news is None),
+        "reason": reason,
+        "article_count": article_count,
+        "article_stock_count": article_stocks,
+    }
+
+
+def get_keywords_today(session: Session, limit: int = 20) -> List[Dict]:
+    return list(get_keywords_today_payload(session, limit=limit).get("items") or [])
 
 
 _THEME_BATCH_STATUS_CACHE: Dict[str, object] = {"at": 0.0, "data": None}
@@ -820,8 +822,16 @@ def _compute_theme_batch_status(session: Session) -> Dict:
         .filter(TagArticle.source == "naver_news")
         .scalar()
     )
-    latest_keyword_at = session.query(func.max(KeywordDailyStat.updated_at)).scalar()
-    latest_keyword_biz = session.query(func.max(KeywordDailyStat.biz_date)).scalar()
+    latest_keyword_at = (
+        session.query(func.max(KeywordDailyStat.updated_at))
+        .filter(KeywordDailyStat.source == "news_title")
+        .scalar()
+    )
+    latest_keyword_biz = (
+        session.query(func.max(KeywordDailyStat.biz_date))
+        .filter(KeywordDailyStat.source == "news_title")
+        .scalar()
+    )
     latest_article_biz = session.query(func.max(TagArticle.biz_date)).scalar()
     latest_theme_biz = session.query(func.max(ThemeTagEdge.biz_date)).scalar()
 
@@ -851,7 +861,10 @@ def _compute_theme_batch_status(session: Session) -> Dict:
     if latest_keyword_biz:
         keyword_count_today = int(
             session.query(func.count(KeywordDailyStat.id))
-            .filter(KeywordDailyStat.biz_date == latest_keyword_biz)
+            .filter(
+                KeywordDailyStat.biz_date == latest_keyword_biz,
+                KeywordDailyStat.source == "news_title",
+            )
             .scalar()
             or 0
         )
@@ -891,8 +904,8 @@ def _compute_theme_batch_status(session: Session) -> Dict:
         "alphasquare_today": _src_counts(SOURCE_ALPHASQUARE_THEME, latest_theme_biz),
         "news_batch_last_at": latest_news_at.isoformat() if latest_news_at else None,
         "keyword_stats_last_at": latest_keyword_at.isoformat() if latest_keyword_at else None,
-        "theme_snapshot_cadence": "매일 18:00",
-        "news_batch_cadence": "장 마감 후 순차/분할 실행",
+        "theme_snapshot_cadence": "매일 22:00",
+        "news_batch_cadence": "평일 22:45 테마 유니버스 120종",
         "keyword_stats_cadence": "뉴스 배치 완료 시 재집계",
         "latest_article_biz_date": latest_article_biz.isoformat() if latest_article_biz else None,
         "latest_keyword_biz_date": latest_keyword_biz.isoformat() if latest_keyword_biz else None,
@@ -1008,7 +1021,39 @@ def get_stocks_by_keyword(session: Session, keyword: str, limit: int = 200) -> L
     )
     if not tag:
         return []
-    return get_stocks_by_tag(session, tag.id, limit=limit)
+    cutoff = keyword_cutoff_date()
+    q = (
+        session.query(ThemeTagEdge)
+        .filter(ThemeTagEdge.tag_id == int(tag.id))
+        .filter(ThemeTagEdge.source == "news_title")
+        .filter(ThemeTagEdge.biz_date.isnot(None))
+        .filter(ThemeTagEdge.biz_date >= cutoff)
+        .order_by(ThemeTagEdge.observed_at.desc())
+        .limit(max(1, min(limit, 1000)))
+        .all()
+    )
+    seen = set()
+    out: List[Dict] = []
+    for edge in q:
+        if edge.stock_code in seen:
+            continue
+        seen.add(edge.stock_code)
+        meta = edge.meta_json if isinstance(edge.meta_json, dict) else {}
+        reason = (edge.reason_text or "").strip() or (meta.get("reason") or None)
+        out.append({
+            "stock_code": edge.stock_code,
+            "stock_name": edge.stock_name,
+            "source": edge.source,
+            "source_label": source_label(edge.source),
+            "source_short": source_short(edge.source),
+            "role": edge.role,
+            "reason": reason,
+            "weight": edge.weight,
+            "observed_at": edge.observed_at.isoformat() if edge.observed_at else None,
+        })
+        if len(out) >= max(1, min(limit, 200)):
+            break
+    return out
 
 
 def list_articles_by_stock(
@@ -1083,9 +1128,7 @@ def list_articles_by_keyword(
     if biz_date:
         q = q.filter(TagArticle.biz_date == biz_date)
     else:
-        latest_biz = session.query(func.max(TagArticle.biz_date)).scalar()
-        if latest_biz:
-            q = q.filter(TagArticle.biz_date == latest_biz)
+        q = q.filter(TagArticle.biz_date >= keyword_cutoff_date())
 
     rows = (
         q.order_by(TagArticle.published_at.desc(), TagArticle.collected_at.desc())
@@ -1193,12 +1236,16 @@ def _theme_mapped_codes(session: Session) -> set[str]:
 
 
 def _keyword_mapped_codes(session: Session) -> set[str]:
-    """실제 키워드 태그(news_keyword/keyword edge)가 있는 종목만."""
+    """최근 뉴스 키워드 태그가 있는 종목만."""
+    cutoff = keyword_cutoff_date()
     codes: set[str] = set()
     for (code,) in (
         session.query(ThemeTagEdge.stock_code)
         .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
         .filter(ThemeTag.tag_type.in_(list(_KEYWORD_TYPES)))
+        .filter(ThemeTagEdge.source == "news_title")
+        .filter(ThemeTagEdge.biz_date.isnot(None))
+        .filter(ThemeTagEdge.biz_date >= cutoff)
         .distinct()
         .all()
     ):
@@ -1747,6 +1794,7 @@ def _query_keywords_from_edges(
     query_codes: List[str],
     keyword_limit: int,
 ) -> Dict[str, Dict]:
+    cutoff = keyword_cutoff_date()
     rows = (
         sess.query(
             ThemeTagEdge.stock_code,
@@ -1758,6 +1806,9 @@ def _query_keywords_from_edges(
         .join(ThemeTag, ThemeTag.id == ThemeTagEdge.tag_id)
         .filter(ThemeTagEdge.stock_code.in_(query_codes))
         .filter(ThemeTag.tag_type.in_(list(_KEYWORD_TYPES)))
+        .filter(ThemeTagEdge.source == "news_title")
+        .filter(ThemeTagEdge.biz_date.isnot(None))
+        .filter(ThemeTagEdge.biz_date >= cutoff)
         .order_by(ThemeTagEdge.observed_at.desc(), ThemeTagEdge.id.asc())
         .all()
     )

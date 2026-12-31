@@ -10,7 +10,7 @@ from utils.theme_map_store import (
     add_manual_stock_mapping,
     add_manual_stock_mappings_bulk,
     build_theme_source_cross_report,
-    get_keywords_today,
+    get_keywords_today_payload,
     get_stocks_by_keyword,
     get_stocks_by_tag,
     get_tags_by_stock,
@@ -44,7 +44,7 @@ class ThemeManualBulkRequest(BaseModel):
 @router.post("/theme-map/refresh")
 async def refresh_theme_map(
     top_n: int = 0,
-    include_news_keywords: bool = True,
+    include_news_keywords: bool = False,
     include_kiwoom: bool = True,
     include_alphasquare: bool = True,
     alphasquare_only: bool = False,
@@ -275,7 +275,7 @@ async def list_keywords_today(limit: int = 20):
     try:
         for db in get_db():
             session: Session = db
-            return {"items": get_keywords_today(session, limit=limit)}
+            return get_keywords_today_payload(session, limit=limit)
         raise HTTPException(status_code=500, detail="DB 연결 실패")
     except HTTPException:
         raise

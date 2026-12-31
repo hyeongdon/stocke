@@ -1918,7 +1918,7 @@ async function loadThemeBatchStatusNow() {
     `).join('');
     body.innerHTML = `
       <div class="grid cols-2 board-kv-grid" style="margin-bottom:10px;">
-        <div class="kv"><span class="k">테마 스냅샷 최근</span><span class="v">${esc(fmtAt(d.theme_snapshot_last_at))}</span></div>
+        <div class="kv"><span class="k">네이버 테마</span><span class="v">${esc(fmtAt(d.theme_snapshot_last_at))} · ${esc((d.naver_today||{}).themes||0)}테마/${esc((d.naver_today||{}).edges||0)}편입</span></div>
         <div class="kv"><span class="k">키움 테마</span><span class="v">${esc(fmtAt(d.kiwoom_snapshot_last_at))} · ${esc((d.kiwoom_today||{}).themes||0)}테마/${esc((d.kiwoom_today||{}).edges||0)}편입</span></div>
         <div class="kv"><span class="k">알파스퀘어 테마</span><span class="v">${esc(fmtAt(d.alphasquare_snapshot_last_at))} · ${esc((d.alphasquare_today||{}).themes||0)}테마/${esc((d.alphasquare_today||{}).edges||0)}편입</span></div>
         <div class="kv"><span class="k">뉴스 배치 최근</span><span class="v">${esc(fmtAt(d.news_batch_last_at))}</span></div>
@@ -1932,7 +1932,7 @@ async function loadThemeBatchStatusNow() {
         <tbody>${jobRows || '<tr><td colspan="6"><div class="empty">배치 목록 없음 (서버 재시작 후 새로고침)</div></td></tr>'}</tbody>
       </table>
       <div class="hint" style="margin-top:8px;">Windows 작업 스케줄러의 <code>Stocke*</code> / <code>stocke-*</code> 작업을 표시합니다.</div>
-      <div class="hint" style="margin-top:4px;">전체 종목 키워드는 <code>stock_news_daily_batch</code> (장 마감 후, 분할 실행)에서 수집됩니다.</div>
+      <div class="hint" style="margin-top:4px;">오늘의 키워드는 평일 22:45 <code>stock_news_daily_batch</code>가 테마 유니버스 120종 뉴스로 집계합니다.</div>
     `;
     if (progress.running) startBatchProgressPolling();
     else stopBatchProgressPolling();

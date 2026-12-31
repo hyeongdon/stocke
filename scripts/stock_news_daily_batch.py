@@ -22,7 +22,7 @@ import os
 import sys
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import requests
@@ -39,7 +39,6 @@ if sys.platform == "win32":
 
 from core.config import Config  # noqa: E402
 from core.models import (  # noqa: E402
-    KeywordDailyStat,
     TagArticle,
     TagArticleKeywordEdge,
     ThemeTag,
@@ -47,7 +46,12 @@ from core.models import (  # noqa: E402
     get_db,
 )
 from utils.datetime_kst import KST, kst_now_iso, kst_today, utc_now_naive  # noqa: E402
+from utils.keyword_freshness import is_trading_day  # noqa: E402
 from utils.naver_market_sum_crawler import crawl_all_markets  # noqa: E402
+from utils.stock_news_keywords import (  # noqa: E402
+    load_theme_universe as _load_theme_universe,
+    rebuild_news_keyword_daily_stats,
+)
 from utils.stock_news_progress import write_stock_news_progress
 from utils.theme_keyword_rules import extract_keywords  # noqa: E402
 
@@ -142,50 +146,6 @@ def _safe_text(v: object) -> str:
     return s.strip()
 
 
-def _load_theme_universe(session, biz: date) -> Tuple[List[Dict], Optional[date]]:
-    """테마 편입 종목 유니버스. 당일 스냅샷이 없으면 최근 편입일을 사용."""
-    today_n = int(
-        session.query(func.count(ThemeTagEdge.id))
-        .filter(
-            ThemeTagEdge.source == "naver_theme",
-            ThemeTagEdge.biz_date == biz,
-        )
-        .scalar()
-        or 0
-    )
-    use_biz = biz if today_n > 0 else (
-        session.query(func.max(ThemeTagEdge.biz_date))
-        .filter(
-            ThemeTagEdge.source == "naver_theme",
-            ThemeTagEdge.biz_date.isnot(None),
-        )
-        .scalar()
-    )
-    if not use_biz:
-        return [], None
-
-    rows = (
-        session.query(ThemeTagEdge.stock_code, ThemeTagEdge.stock_name)
-        .filter(
-            ThemeTagEdge.source == "naver_theme",
-            ThemeTagEdge.biz_date == use_biz,
-        )
-        .distinct()
-        .all()
-    )
-    out: List[Dict] = []
-    seen = set()
-    for code_raw, name_raw in rows:
-        code = _norm_stock_code(code_raw)
-        name = _safe_text(name_raw) or code
-        if not code or code in seen:
-            continue
-        seen.add(code)
-        out.append({"stock_code": code, "stock_name": name})
-    out = sorted(out, key=lambda x: x["stock_code"])
-    return out, use_biz
-
-
 def _upsert_keyword_tag(
     session,
     *,
@@ -272,6 +232,10 @@ def main() -> int:
         biz = datetime.strptime(args.biz_date.strip()[:10], "%Y-%m-%d").date()
     else:
         biz = kst_today()
+
+    if not args.biz_date and not is_trading_day(biz):
+        log.info("휴장일 — 뉴스 키워드 배치 건너뜀 biz_date=%s", biz.isoformat())
+        return 0
 
     universe_mode = (args.universe or Config.STOCK_NEWS_UNIVERSE or "theme").strip().lower()
     if universe_mode not in ("theme", "all"):
@@ -781,7 +745,11 @@ def _run_batch(
                     article_url_to_row[r.url] = r
 
             # 종목 키워드(기사 제목+요약 전체 기준)
-            stock_kw_rows = extract_keywords(today_texts, top_n=args.stock_keywords_top)
+            stock_kw_rows = extract_keywords(
+                today_texts,
+                top_n=args.stock_keywords_top,
+                extra_stopwords=[name],
+            )
 
             # keyword tag upsert cache + stock->keyword edge upsert (observed_at snapshot)
             news_edge_observed_at = utc_now_naive()
@@ -808,6 +776,7 @@ def _run_batch(
                         source="news_title",
                         role="peer",
                         weight=mention_count if args.keyword_edge_weight_mode == "mention_count" else mention_count,
+                        biz_date=biz,
                         observed_at=news_edge_observed_at,
                         meta_json={"biz_date": biz.isoformat(), "stock_query": query},
                     )
@@ -825,7 +794,11 @@ def _run_batch(
                     desc = (a.get("description") or "").strip()
                     if desc and desc != a["title"]:
                         texts.append(desc)
-                    title_kw = extract_keywords(texts, top_n=args.article_title_keywords_top)
+                    title_kw = extract_keywords(
+                        texts,
+                        top_n=args.article_title_keywords_top,
+                        extra_stopwords=[name],
+                    )
                     if not title_kw:
                         continue
                     for kw in title_kw:
@@ -894,77 +867,7 @@ def _run_batch(
 
         # 마지막 커밋
         try:
-            # keyword_daily_stats 재계산:
-            # - source=naver_news + biz_date 기준
-            # - 기사(단어) edge의 weight 합계를 mention_count로 사용
-            # - keyword가 등장한 종목 수를 stock_count로 집계
-            daily_rows = (
-                session.query(
-                    ThemeTag.name_ko.label("keyword"),
-                    func.coalesce(func.sum(TagArticleKeywordEdge.weight), 0).label("mention_count"),
-                    func.coalesce(func.count(func.distinct(TagArticle.stock_code)), 0).label("stock_count"),
-                )
-                .join(TagArticleKeywordEdge, TagArticleKeywordEdge.tag_id == ThemeTag.id)
-                .join(TagArticle, TagArticle.id == TagArticleKeywordEdge.article_id)
-                .filter(ThemeTag.tag_type == "news_keyword")
-                .filter(TagArticle.source == "naver_news")
-                .filter(TagArticle.biz_date == biz)
-                .group_by(ThemeTag.id, ThemeTag.name_ko)
-                .all()
-            )
-
-            prev_date = (
-                session.query(func.max(KeywordDailyStat.biz_date))
-                .filter(KeywordDailyStat.biz_date < biz)
-                .scalar()
-            )
-
-            for r in daily_rows:
-                keyword = str(r.keyword or "").strip()
-                if not keyword or keyword == "__empty__":
-                    continue
-                cnt = int(r.mention_count or 0)
-                stock_count = int(r.stock_count or 0)
-
-                prev_cnt = 0
-                if prev_date:
-                    prev = (
-                        session.query(KeywordDailyStat)
-                        .filter(KeywordDailyStat.biz_date == prev_date, KeywordDailyStat.keyword == keyword)
-                        .first()
-                    )
-                    prev_cnt = int(prev.mention_count or 0) if prev else 0
-
-                delta = cnt - prev_cnt
-                trend = "new" if prev_cnt == 0 else ("up" if delta > 0 else ("down" if delta < 0 else "flat"))
-
-                existing = (
-                    session.query(KeywordDailyStat)
-                    .filter(KeywordDailyStat.biz_date == biz, KeywordDailyStat.keyword == keyword)
-                    .first()
-                )
-                if existing:
-                    existing.mention_count = cnt
-                    existing.stock_count = stock_count
-                    existing.delta_vs_prev = delta
-                    existing.trend_label = trend
-                    existing.updated_at = utc_now_naive()
-                    existing.source = "news_title"
-                    session.add(existing)
-                else:
-                    session.add(
-                        KeywordDailyStat(
-                            keyword=keyword,
-                            biz_date=biz,
-                            mention_count=cnt,
-                            stock_count=stock_count,
-                            delta_vs_prev=delta,
-                            trend_label=trend,
-                            source="news_title",
-                            updated_at=utc_now_naive(),
-                        )
-                    )
-
+            rebuild_news_keyword_daily_stats(session, biz)
             session.commit()
         except Exception as e:
             session.rollback()
