@@ -1231,6 +1231,7 @@
         state.selectedId = first ? first.id : null;
       }
       renderAll();
+      updateClock();
       if (force || !state.analysisMemoAttempted) loadAnalysisMemos();
       if (state.data && state.data.warming && state.warmTries < 15) {
         state.warmTries += 1;
@@ -2048,6 +2049,11 @@
     const target = 15 * 60 + 5;
     const el = document.getElementById('judgeClock');
     if (!el) return;
+    const data = state.data || {};
+    if (data.is_trading_day === false) {
+      el.textContent = (data.trading_day_block_reason || '휴장') + ' · 다음 거래일 15:05';
+      return;
+    }
     el.textContent = mins < target ? '다음 판정 15:05 (' + Math.floor((target - mins) / 60) + '시간 ' + ((target - mins) % 60) + '분 후)' : '오늘 판정 시각 지남 · 다음 거래일 15:05';
   }
 

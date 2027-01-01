@@ -16,7 +16,11 @@ from managers.auto_trade_scanner import auto_trade_scanner
 from managers.buy_order_executor import buy_order_executor
 from utils.auto_trade_activity_log import log_activity
 from utils.datetime_kst import as_kst, kst_today, utc_now_naive
-from utils.market_hours import in_auto_trade_engine_session, is_krx_trading_day
+from utils.market_hours import (
+    in_auto_trade_engine_session,
+    is_krx_trading_day,
+    trading_day_block_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,11 +105,21 @@ class MarketOpenScheduler:
             break
         if not settings:
             return
-        if not is_weekday():
-            return
 
         now = as_kst()
         today = now.date()
+        if not is_weekday(now):
+            # 휴장·주말에 엔진이 남아 있으면 매수 루프를 멈춘다.
+            if engines_running():
+                from core.app_context import apply_auto_trade_state
+
+                await apply_auto_trade_state(False)
+                if self._last_auto_stop_date != today:
+                    reason = trading_day_block_reason(now) or "휴장"
+                    log_activity("SYSTEM", f"{reason} — 자동매매 루프 자동 중지", "warn")
+                    logger.info(f"🕗 [MARKET_OPEN] {reason} — 자동매매 루프 중지")
+                self._last_auto_stop_date = today
+            return
 
         # ── 실시간 봉 08:00 초기화 (엔진 세션과 독립) ──────────────────
         # 손절 모니터가 08:00에 시작하므로, 그 전에 HOLDING 재구독 완료.

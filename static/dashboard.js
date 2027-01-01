@@ -5318,7 +5318,7 @@ function renderSettingsForm(s) {
   // ===== 휴장일 · 저장 =====
   h += `<div class="form-section" id="holidaySection">
     <h4>거래소 휴장일 (KRX)</h4>
-    <div class="desc">주말(토·일)은 자동 휴장. 아래는 <b>추가 휴장일</b>만 등록합니다.</div>
+    <div class="desc">주말(토·일)은 자동 휴장. 평일 휴장은 <b>매년 1월 1일</b> 연배치가 넣습니다. 임시공휴일·선거일은 아래에 직접 추가합니다.</div>
     <div id="holidayList" class="holiday-panel">불러오는 중…</div>
     <details class="holiday-add-details">
       <summary>휴장일 추가</summary>

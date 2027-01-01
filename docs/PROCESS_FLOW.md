@@ -233,6 +233,7 @@ flowchart LR
 | 매일 18:00 | 기본적분석 마트 | Naver fundamentals → DB |
 | 평일 19:50 | 키움↔DB 손익 동기화 | NXT 마감 후 실현손익·수수료 |
 | 평일 19:52 | 장마감 매매 일지 | 당일 체결 Telegram |
+| 매년 1월 1일 00:20 | 연간 휴장일 | 해당 연도 평일 휴장일 계산·저장 (임시공휴일·선거일 제외) |
 
 **프로세스 내 (Task 아님):** `investor_flow_scheduler` (5분), `cleanup_scheduler` (자정), `market_open_scheduler` (30초), 종가배팅 후보 Telegram (`jongga_candidates_notify`).
 

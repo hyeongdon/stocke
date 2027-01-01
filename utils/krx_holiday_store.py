@@ -34,6 +34,28 @@ SEED_2026: Tuple[Tuple[str, str], ...] = (
     ("2026-12-31", "연말휴장"),
 )
 
+# 2027 평일 휴장 — 주말과 겹친 공휴일은 대체일만 넣는다.
+SEED_2027: Tuple[Tuple[str, str], ...] = (
+    ("2027-01-01", "신정"),
+    ("2027-02-08", "설날"),
+    ("2027-02-09", "설날(대체)"),
+    ("2027-03-01", "삼일절"),
+    ("2027-05-03", "근로자의날(대체)"),
+    ("2027-05-05", "어린이날"),
+    ("2027-05-13", "부처님오신날"),
+    ("2027-07-19", "제헌절(대체)"),
+    ("2027-08-16", "광복절(대체)"),
+    ("2027-09-14", "추석"),
+    ("2027-09-15", "추석"),
+    ("2027-09-16", "추석"),
+    ("2027-10-04", "개천절(대체)"),
+    ("2027-10-11", "한글날(대체)"),
+    ("2027-12-27", "성탄절(대체)"),
+    ("2027-12-31", "연말휴장"),
+)
+
+SEED_HOLIDAYS: Tuple[Tuple[str, str], ...] = SEED_2026 + SEED_2027
+
 
 def invalidate_holiday_cache() -> None:
     with _lock:
@@ -106,6 +128,46 @@ def is_holiday(day: date) -> bool:
     return day in holiday_dates_for_year(day.year)
 
 
+def insert_missing_holidays(rows: List[Tuple[date, str]], *, source: str = "batch") -> int:
+    """없는 날짜만 넣는다. 이미 있는 휴장일 이름·출처는 바꾸지 않는다."""
+    from core.models import KrxHoliday, get_db
+
+    wanted = [(day, name) for day, name in rows if day.weekday() < 5]
+    added = 0
+    for db in get_db():
+        existing = {
+            row.holiday_date
+            for row in db.query(KrxHoliday.holiday_date).all()
+            if row.holiday_date
+        }
+        for day, name in wanted:
+            if day in existing:
+                continue
+            db.add(
+                KrxHoliday(
+                    holiday_date=day,
+                    name=name,
+                    is_closed=True,
+                    source=source,
+                )
+            )
+            existing.add(day)
+            added += 1
+        if added:
+            db.commit()
+        break
+    if added:
+        invalidate_holiday_cache()
+    return added
+
+
+def sync_year_holidays(year: int, *, source: str = "batch") -> int:
+    """해당 연도 평일 휴장일을 계산해 없는 날만 저장한다."""
+    from utils.krx_holiday_calendar import krx_weekday_holidays
+
+    return insert_missing_holidays(krx_weekday_holidays(year), source=source)
+
+
 def seed_default_holidays() -> int:
     """DB에 없는 기본 휴장일만 삽입. 추가된 행 수."""
     from core.models import KrxHoliday, get_db
@@ -117,7 +179,7 @@ def seed_default_holidays() -> int:
             for r in db.query(KrxHoliday.holiday_date).all()
             if r.holiday_date
         }
-        for ds, name in SEED_2026:
+        for ds, name in SEED_HOLIDAYS:
             d = datetime.strptime(ds, "%Y-%m-%d").date()
             if d in existing:
                 continue

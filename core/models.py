@@ -1342,8 +1342,11 @@ def init_db() -> None:
                 "ADD COLUMN is_intraday BOOLEAN NOT NULL DEFAULT FALSE"
             ))
     try:
-        from utils.krx_holiday_store import seed_default_holidays
+        from utils.datetime_kst import kst_today
+        from utils.krx_holiday_store import seed_default_holidays, sync_year_holidays
         seed_default_holidays()
+        # 1월 1일 연배치를 놓쳐도 올해 휴장일이 비어 있지 않게 한다.
+        sync_year_holidays(kst_today().year)
     except Exception as seed_err:
         print(f"KRX holiday seed warning: {seed_err}")
     # 간단한 마이그레이션: 컬럼이 없으면 추가 (SQLite 전용)

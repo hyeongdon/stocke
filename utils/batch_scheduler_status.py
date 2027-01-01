@@ -133,6 +133,15 @@ KNOWN_BATCHES: List[Dict[str, Any]] = [
         "description": "분석화면용 주봉→월봉 OHLCV 마트 순차 적재 (fundamental)",
     },
     {
+        "id": "krx_holiday",
+        "label": "연간 휴장일",
+        "task_name": "stocke-krx-holiday-batch",
+        "process_needles": ["krx_holiday_batch.py", "run_krx_holiday_batch.bat"],
+        "log_file": os.path.join(LOG_DIR, "krx_holiday_batch.log"),
+        "default_schedule": "매년 1월 1일 00:20",
+        "description": "해당 연도 KRX 평일 휴장일 계산 후 DB에 없는 날만 저장. 임시공휴일·선거일은 넣지 않음",
+    },
+    {
         "id": "log_cleanup",
         "label": "로그 7일 정리",
         "task_name": "stocke-log-cleanup",

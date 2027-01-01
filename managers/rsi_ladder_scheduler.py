@@ -1929,6 +1929,8 @@ class RsiLadderScheduler:
             views.append(await self.plan_view(p, mine, force=force, allow_fetch=False))
         settings = _load_settings()
         warming = bool(missing or stale or self._warm_inflight)
+        from utils.market_hours import is_krx_trading_day, trading_day_block_reason
+
         return {
             "enabled": store.enabled,
             "cash_alert_enabled": bool(store.data.get("cash_alerts", {}).get(_account_mode(), {}).get("enabled")),
@@ -1936,6 +1938,8 @@ class RsiLadderScheduler:
             "account_mode": _account_mode(),
             "now": now.isoformat(timespec="seconds"),
             "judge_time": f"{JUDGE_HM[0]:02d}:{JUDGE_HM[1]:02d}",
+            "is_trading_day": is_krx_trading_day(now),
+            "trading_day_block_reason": trading_day_block_reason(now),
             "last_judge": store.data.get("last_judge") or {},
             "plans": views,
             "events": list(reversed((store.data.get("events") or [])[-100:])),
